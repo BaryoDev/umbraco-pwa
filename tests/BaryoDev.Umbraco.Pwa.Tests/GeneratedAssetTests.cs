@@ -635,6 +635,55 @@ public class InstallPromptTests
         source.ShouldContain("var UPDATE_TEXT = \"A new version is available.\";");
     }
 
+    [Fact]
+    public async Task The_offline_notice_is_off_by_default()
+    {
+        var source = await Client();
+
+        source.ShouldContain("var OFFLINE_NOTICE = false;");
+    }
+
+    [Fact]
+    public void Enabling_the_offline_notice_with_default_texts_puts_it_on()
+    {
+        var options = new PwaOptions();
+        options.OfflineNotice.Enabled = true;
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var OFFLINE_NOTICE = true;");
+        source.ShouldContain("var OFFLINE_TEXT = \"You are offline. Some pages may not load until the connection is back.\";");
+        source.ShouldContain("var OFFLINE_DISMISS = \"Dismiss\";");
+    }
+
+    [Fact]
+    public void The_offline_notice_options_reach_the_script_and_text_is_encoded()
+    {
+        var options = new PwaOptions();
+        options.OfflineNotice.Message = "Kein \"Netz\"";
+        options.OfflineNotice.DismissText = "Schliessen";
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var OFFLINE_TEXT = \"Kein \\u0022Netz\\u0022\";");
+        source.ShouldContain("var OFFLINE_DISMISS = \"Schliessen\";");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Blank_offline_notice_texts_fall_back_to_the_defaults(string blank)
+    {
+        var options = new PwaOptions();
+        options.OfflineNotice.Message = blank;
+        options.OfflineNotice.DismissText = blank;
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var OFFLINE_TEXT = \"You are offline. Some pages may not load until the connection is back.\";");
+        source.ShouldContain("var OFFLINE_DISMISS = \"Dismiss\";");
+    }
+
     [Theory]
     [InlineData("#ffffff", "#000")]
     [InlineData("#fff", "#000")]

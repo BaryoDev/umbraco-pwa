@@ -88,6 +88,28 @@ public class PwaOptions
     public PwaInstallPromptOptions InstallPrompt { get; set; } = new();
 
     public PwaUpdateNoticeOptions UpdateNotice { get; set; } = new();
+
+    public PwaOfflineNoticeOptions OfflineNotice { get; set; } = new();
+}
+
+/// <summary>
+/// The small notice shown while the visitor's browser reports that it is offline, and removed when
+/// the connection returns.
+/// </summary>
+/// <remarks>
+/// Hidden on <see cref="PwaInstallPromptOptions.HideOnPaths"/>. It can be dismissed.
+/// </remarks>
+public class PwaOfflineNoticeOptions
+{
+    /// <summary>
+    /// Off by default. Turn it on with <c>OfflineNotice:Enabled</c> set to <c>true</c> in appsettings.
+    /// </summary>
+    public bool Enabled { get; set; }
+
+    public string Message { get; set; } = "You are offline. Some pages may not load until the connection is back.";
+
+    /// <summary>The accessible label of the dismiss button. Blank falls back to the default.</summary>
+    public string DismissText { get; set; } = "Dismiss";
 }
 
 /// <summary>

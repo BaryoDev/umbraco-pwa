@@ -145,6 +145,13 @@ namespace BaryoDev.Umbraco.Pwa
         public string StartUrl { get; set; }
         public string ThemeColor { get; set; }
     }
+    public class PwaOfflineNoticeOptions
+    {
+        public PwaOfflineNoticeOptions() { }
+        public string DismissText { get; set; }
+        public bool Enabled { get; set; }
+        public string Message { get; set; }
+    }
     public class PwaOptions
     {
         public const string SectionName = "BaryoDev:Pwa";
@@ -153,6 +160,7 @@ namespace BaryoDev.Umbraco.Pwa
         public BaryoDev.Umbraco.Pwa.PwaManifestOptions Manifest { get; set; }
         public bool MarkSignedInResponsesPrivate { get; set; }
         public int MaxReportsPerMinute { get; set; }
+        public BaryoDev.Umbraco.Pwa.PwaOfflineNoticeOptions OfflineNotice { get; set; }
         public int RetentionDays { get; set; }
         public bool ServeAssets { get; set; }
         public BaryoDev.Umbraco.Pwa.PwaServiceWorkerOptions ServiceWorker { get; set; }
