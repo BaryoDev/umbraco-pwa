@@ -249,6 +249,49 @@ public class GeneratedAssetTests
     }
 
     [Fact]
+    public void The_manifest_omits_screenshots_by_default()
+    {
+        using var doc = JsonDocument.Parse(Generator().Manifest());
+
+        doc.RootElement.TryGetProperty("screenshots", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void The_manifest_carries_configured_screenshots_with_form_factor_and_label()
+    {
+        var manifest = Generator(o => o.Manifest.Screenshots =
+        [
+            new PwaScreenshot
+            {
+                Src = "/media/narrow.png", Sizes = "1080x1920", FormFactor = "narrow", Label = "Home",
+            },
+            new PwaScreenshot { Src = "/media/plain.png", Sizes = "100x100" },
+        ]).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        var shots = doc.RootElement.GetProperty("screenshots");
+
+        shots.GetArrayLength().ShouldBe(2);
+        shots[0].GetProperty("src").GetString().ShouldBe("/media/narrow.png");
+        shots[0].GetProperty("sizes").GetString().ShouldBe("1080x1920");
+        shots[0].GetProperty("type").GetString().ShouldBe("image/png");
+        shots[0].GetProperty("form_factor").GetString().ShouldBe("narrow");
+        shots[0].GetProperty("label").GetString().ShouldBe("Home");
+        shots[1].TryGetProperty("form_factor", out _).ShouldBeFalse();
+        shots[1].TryGetProperty("label", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void An_unrecognised_screenshot_form_factor_is_left_out()
+    {
+        var manifest = Generator(o => o.Manifest.Screenshots =
+            [new PwaScreenshot { Src = "/a.png", Sizes = "1x1", FormFactor = "tablet" }]).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        doc.RootElement.GetProperty("screenshots")[0].TryGetProperty("form_factor", out _).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task The_client_posts_to_the_route_the_package_actually_serves()
     {
         // This pairing is the one that breaks silently on a rename: the client keeps posting and

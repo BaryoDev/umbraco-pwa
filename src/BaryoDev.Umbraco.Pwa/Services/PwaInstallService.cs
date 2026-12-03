@@ -26,6 +26,47 @@ public interface IPwaInstallService
     }
 
     Task<PwaInstallSummary> GetSummaryAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Installs per week for the last <paramref name="weeks"/> weeks (clamped to 1..52), oldest first,
+    /// including weeks with no installs. Weeks start on Monday at 00:00 UTC.
+    /// </summary>
+    /// <remarks>
+    /// The default body keeps implementations written before this member compiling: it buckets the
+    /// installed rows from <see cref="GetAllAsync"/>. <see cref="PwaInstallService"/> selects only the
+    /// install dates.
+    /// </remarks>
+    async Task<IReadOnlyList<PwaInstallWeek>> GetWeeklyInstallsAsync(int weeks = 12, CancellationToken ct = default)
+    {
+        var all = await GetAllAsync(installedOnly: true, ct);
+        return PwaInstallWeeks.Bucket(all.Where(r => r.InstalledAt.HasValue).Select(r => r.InstalledAt!.Value), weeks, DateTime.UtcNow);
+    }
+}
+
+internal static class PwaInstallWeeks
+{
+    public static DateTime FirstWeekStart(int weeks, DateTime nowUtc)
+    {
+        var today = nowUtc.Date;
+        var monday = today.AddDays(-(((int)today.DayOfWeek + 6) % 7));
+        return monday.AddDays(-7 * (Math.Clamp(weeks, 1, 52) - 1));
+    }
+
+    public static IReadOnlyList<PwaInstallWeek> Bucket(IEnumerable<DateTime> installedAt, int weeks, DateTime nowUtc)
+    {
+        weeks = Math.Clamp(weeks, 1, 52);
+        var first = FirstWeekStart(weeks, nowUtc);
+        var counts = new int[weeks];
+        foreach (var at in installedAt)
+        {
+            var index = (int)Math.Floor((at - first).TotalDays / 7);
+            if (index >= 0 && index < weeks) counts[index]++;
+        }
+
+        return Enumerable.Range(0, weeks)
+            .Select(i => new PwaInstallWeek { WeekStart = DateOnly.FromDateTime(first.AddDays(7 * i)), Count = counts[i] })
+            .ToList();
+    }
 }
 
 internal class PwaInstallService : IPwaInstallService
@@ -181,6 +222,24 @@ internal class PwaInstallService : IPwaInstallService
             ActiveLast30Days = active,
             ByPlatform = byPlatform,
         });
+    }
+
+    public Task<IReadOnlyList<PwaInstallWeek>> GetWeeklyInstallsAsync(int weeks = 12, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var since = PwaInstallWeeks.FirstWeekStart(weeks, now);
+
+        using var scope = _scopeProvider.CreateScope(autoComplete: true);
+        var sql = scope.SqlContext.Sql()
+            .Select<PwaInstallDto>(x => x.InstalledAt)
+            .From<PwaInstallDto>()
+            .Where<PwaInstallDto>(x => x.Installed && x.InstalledAt >= since);
+
+        var dates = scope.Database.Fetch<DateTime?>(sql)
+            .Where(d => d.HasValue)
+            .Select(d => d!.Value);
+
+        return Task.FromResult(PwaInstallWeeks.Bucket(dates, weeks, now));
     }
 
     private static PwaInstallModel Map(PwaInstallDto dto) => new()

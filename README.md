@@ -57,6 +57,20 @@ manifest, a service worker and install tracking.
 **Chrome will not offer to install a site without a 192px and a 512px icon**, so those two entries
 are the difference between the package working and appearing not to.
 
+Screenshots are optional. Chrome shows its richer install dialogue on mobile when at least one has
+`FormFactor` set to `narrow`, and on desktop when at least one is `wide`. Declare both to cover
+both. A `FormFactor` other than `narrow` or `wide`
+is left out of the manifest, and the readiness check (advisory, never blocking) names it.
+
+```jsonc
+"Manifest": {
+  "Screenshots": [
+    { "Src": "/media/shot-narrow.png", "Sizes": "1080x1920", "Type": "image/png", "FormFactor": "narrow", "Label": "Home page" },
+    { "Src": "/media/shot-wide.png", "Sizes": "1920x1080", "Type": "image/png", "FormFactor": "wide" }
+  ]
+}
+```
+
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `TrackInstalls` | `true` | Off leaves the app behaviour and collects nothing |

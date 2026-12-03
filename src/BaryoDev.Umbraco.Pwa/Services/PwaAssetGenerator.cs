@@ -93,7 +93,24 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
                 type = i.Type,
                 purpose = i.Purpose,
             }),
+            screenshots = m.Screenshots.Count == 0
+                ? null
+                : m.Screenshots.Select(s => new
+                {
+                    src = s.Src,
+                    sizes = s.Sizes,
+                    type = s.Type,
+                    form_factor = CleanFormFactor(s.FormFactor),
+                    label = string.IsNullOrWhiteSpace(s.Label) ? null : s.Label,
+                }),
         }, Json);
+    }
+
+    /// <summary>The form factors the spec defines. Anything else is dropped, as with launch_handler.</summary>
+    internal static string? CleanFormFactor(string? value)
+    {
+        var cleaned = value?.Trim().ToLowerInvariant();
+        return cleaned is "narrow" or "wide" ? cleaned : null;
     }
 
     /// <summary>
