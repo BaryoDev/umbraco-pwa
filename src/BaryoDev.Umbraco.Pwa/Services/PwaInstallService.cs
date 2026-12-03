@@ -180,7 +180,9 @@ internal class PwaInstallService : IPwaInstallService
             "SET displayMode = @displayMode, platform = @platform, " +
             "lastSeenAt = @now, launchCount = launchCount + 1, " +
             "shellVersion = COALESCE(@shellVersion, shellVersion), " +
-            "shellUpdatedAt = CASE WHEN @shellVersion IS NULL THEN shellUpdatedAt ELSE @shellUpdatedAt END, " +
+            "shellUpdatedAt = CASE WHEN @shellVersion IS NULL THEN shellUpdatedAt " +
+            "WHEN @shellUpdatedAt IS NULL AND shellVersion = @shellVersion THEN shellUpdatedAt " +
+            "ELSE @shellUpdatedAt END, " +
             "installed = CASE WHEN @installed = 1 THEN 1 ELSE installed END, " +
             "installedAt = CASE WHEN @installed = 1 AND installed = 0 THEN @now ELSE installedAt END " +
             "WHERE deviceId = @deviceId",

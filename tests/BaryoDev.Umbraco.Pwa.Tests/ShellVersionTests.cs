@@ -145,6 +145,22 @@ public class ShellVersionTests
         (await Find(id))!.ShellVersion.ShouldBe("abc1234");
     }
 
+    [Fact]
+    public async Task The_same_version_without_a_time_keeps_the_time_and_a_new_version_clears_it()
+    {
+        var id = $"shell-time-{Guid.NewGuid():N}";
+        await Service().ReportAsync(Report(id, "abc1234", DateTime.UtcNow.AddDays(-1)));
+
+        await Service().ReportAsync(Report(id, "abc1234"));
+        var kept = await Find(id);
+        kept!.ShellUpdatedAt.ShouldNotBeNull();
+
+        await Service().ReportAsync(Report(id, "def5678"));
+        var cleared = await Find(id);
+        cleared!.ShellVersion.ShouldBe("def5678");
+        cleared.ShellUpdatedAt.ShouldBeNull();
+    }
+
     [Theory]
     [InlineData("not-hex")]
     [InlineData("<script>")]

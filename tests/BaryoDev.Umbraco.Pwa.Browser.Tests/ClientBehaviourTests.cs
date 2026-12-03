@@ -337,13 +337,18 @@ public class ClientBehaviourTests
             """);
 
     [Fact]
-    public async Task A_controlled_page_reports_the_shell_version_its_worker_answers_with()
+    public async Task The_next_launch_reports_the_shell_version_the_first_controlled_load_stored()
     {
         _site.EnableNetwork();
         var page = await NewPageAsync(Android);
         await page.GotoAsync(LiveSiteFixture.EntryPage);
         await page.WaitForFunctionAsync(
             "() => navigator.serviceWorker.controller !== null", null, new() { Timeout = 20000 });
+
+        // First controlled load: its own report predates the answer, which it stores.
+        await page.ReloadAsync();
+        await page.WaitForFunctionAsync(
+            "() => localStorage.getItem('bd_pwa_shell') !== null", null, new() { Timeout = 10000 });
 
         var (body, _) = await ReportFrom(page, () => page.ReloadAsync());
 
@@ -357,6 +362,26 @@ public class ClientBehaviourTests
         updatedAt.ShouldNotBeNullOrWhiteSpace();
         DateTime.Parse(updatedAt!, null, System.Globalization.DateTimeStyles.AdjustToUniversal)
             .ShouldBeLessThanOrEqualTo(DateTime.UtcNow.AddMinutes(1));
+    }
+
+    [Fact]
+    public async Task A_page_whose_worker_never_answers_still_reports_at_once()
+    {
+        _site.EnableNetwork();
+        var page = await NewPageAsync(Android);
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await page.WaitForFunctionAsync(
+            "() => navigator.serviceWorker.controller !== null", null, new() { Timeout = 20000 });
+
+        // The worker swallows the question and timers never fire, so a report that waited for the
+        // answer or its timeout would never be sent.
+        await page.AddInitScriptAsync(
+            "ServiceWorker.prototype.postMessage = function () {}; window.setTimeout = function () { return 0; };");
+
+        var (body, status) = await ReportFrom(page, () => page.ReloadAsync());
+
+        status.ShouldBe(202);
+        body.GetProperty("deviceId").GetString().ShouldNotBeNullOrWhiteSpace();
     }
 
     [Fact]

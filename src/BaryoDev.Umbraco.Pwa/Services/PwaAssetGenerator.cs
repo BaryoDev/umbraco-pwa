@@ -537,6 +537,7 @@ self.addEventListener("fetch", (event) => {
   var ACCENT_TEXT = {{promptAccentText}};
   var ICON = {{promptIcon}};
   var HIDE_ON = {{hideOn}};
+  var SHELL_KEY = "bd_pwa_shell";
   var DISMISS_KEY = "bd_pwa_dismissed";
   var VISITS_KEY = "bd_pwa_visits";
   var MIN_VISITS = {{minVisits}};
@@ -662,13 +663,31 @@ self.addEventListener("fetch", (event) => {
       platform: platform(),
       installed: installed
     };
+    // The report never waits for the worker. It carries what the last launch stored, and the
+    // worker's answer is kept for the next launch.
+    var stored = storedShell();
+    if (stored) {
+      body.shellVersion = stored.shellVersion;
+      if (typeof stored.shellUpdatedAt === "string") body.shellUpdatedAt = stored.shellUpdatedAt;
+    }
+    send(body);
     shellInfo(function (shell) {
-      if (shell) {
-        body.shellVersion = shell.shellVersion;
-        if (typeof shell.shellUpdatedAt === "string") body.shellUpdatedAt = shell.shellUpdatedAt;
-      }
-      send(body);
+      if (!shell) return;
+      try {
+        var rec = { shellVersion: shell.shellVersion };
+        if (typeof shell.shellUpdatedAt === "string") rec.shellUpdatedAt = shell.shellUpdatedAt;
+        localStorage.setItem(SHELL_KEY, JSON.stringify(rec));
+      } catch (e) {}
     });
+  }
+
+  function storedShell() {
+    try {
+      var rec = JSON.parse(localStorage.getItem(SHELL_KEY) || "null");
+      return rec && typeof rec.shellVersion === "string" ? rec : null;
+    } catch (e) {
+      return null;
+    }
   }
 
   function send(body) {
