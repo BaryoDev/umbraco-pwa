@@ -18,6 +18,7 @@ class BaryoDevPwaDashboard extends Base {
   #summary = null;
   #readiness = null;
   #rows = [];
+  #weekly = [];
   #state = "loading"; // loading | ready | error
   #error = "";
   #installedOnly = false;
@@ -34,11 +35,13 @@ class BaryoDevPwaDashboard extends Base {
     this.#render();
 
     try {
-      const [summary, readiness, rows] = await Promise.all([
+      const [summary, readiness, rows, weekly] = await Promise.all([
         this.#get(`${API}/summary`),
         this.#get(`${API}/readiness`),
         this.#get(`${API}/installs?installedOnly=${this.#installedOnly}`),
+        this.#get(`${API}/installs/weekly?weeks=12`),
       ]);
+      this.#weekly = Array.isArray(weekly) ? weekly : [];
       this.#summary = summary;
       this.#readiness = readiness;
       this.#rows = rows;
@@ -147,6 +150,15 @@ class BaryoDevPwaDashboard extends Base {
         }
         td.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
         .pwa-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .pwa-chart h3 {
+          margin: 0 0 8px; font-size: 12px; font-weight: 700;
+          letter-spacing: .06em; text-transform: uppercase;
+          color: var(--uui-color-text-alt, #68676b);
+        }
+        .pwa-chart svg { display: block; width: 100%; height: 120px; }
+        .pwa-chart .bar { fill: var(--uui-color-interactive, #3544b1); }
+        .pwa-chart .base { stroke: var(--uui-color-border, #d8d7d9); stroke-width: 1; }
+        .pwa-chart .lbl { fill: var(--uui-color-text-alt, #68676b); font-size: 10px; }
         .pwa-empty { padding: 32px 0; color: var(--uui-color-text-alt, #68676b); max-width: 60ch; }
       </style>
 
@@ -193,6 +205,8 @@ class BaryoDevPwaDashboard extends Base {
 
       ${this.#readinessPanel()}
 
+      ${this.#chart()}
+
       <div class="pwa-toolbar">
         <uui-toggle id="installed-only" label="Installed only" ${
           this.#installedOnly ? "checked" : ""
@@ -234,6 +248,45 @@ class BaryoDevPwaDashboard extends Base {
           : "Installable, with one recommendation."
       }</strong>
       <ul>${rows}</ul>
+    </div>`;
+  }
+
+  // Weekly installs as inline SVG bars. Colours come from --uui-* tokens so it follows the theme,
+  // and the aria-label carries the same numbers for screen readers.
+  #chart() {
+    const weeks = this.#weekly.map((w) => ({
+      start: String(w.weekStart ?? "").slice(0, 10),
+      count: Math.max(0, Number(w.count) || 0),
+    }));
+    const total = weeks.reduce((sum, w) => sum + w.count, 0);
+
+    if (!weeks.length || total === 0) {
+      return `<div class="pwa-chart pwa-chart-empty">
+        <h3>Installs per week</h3>
+        <p class="pwa-detail">No installs in the last ${weeks.length || 12} weeks.</p>
+      </div>`;
+    }
+
+    const max = Math.max(...weeks.map((w) => w.count));
+    const slot = 100 / weeks.length;
+    const bars = weeks
+      .map((w, i) => {
+        const h = w.count ? Math.max(2, (w.count / max) * 90) : 0;
+        const label = `Week of ${w.start}: ${w.count} installs`;
+        return `<rect class="bar" x="${(i * slot + slot * 0.15).toFixed(2)}" y="${(100 - h).toFixed(2)}"
+          width="${(slot * 0.7).toFixed(2)}" height="${h.toFixed(2)}"><title>${escapeHtml(label)}</title></rect>`;
+      })
+      .join("");
+    const summary = `Installs per week, ${total} in total. ${weeks
+      .map((w) => `Week of ${w.start}: ${w.count}`)
+      .join(". ")}.`;
+
+    return `<div class="pwa-chart">
+      <h3>Installs per week</h3>
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(summary)}">
+        ${bars}
+        <line class="base" x1="0" y1="100" x2="100" y2="100" vector-effect="non-scaling-stroke"></line>
+      </svg>
     </div>`;
   }
 

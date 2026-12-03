@@ -91,6 +91,49 @@ public class DashboardBehaviourTests
     }
 
     [Fact]
+    public async Task Weekly_chart_renders_a_bar_per_week_the_api_returns()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Weekly = new object[]
+            {
+                new { weekStart = "2026-11-09", count = 0 },
+                new { weekStart = "2026-11-16", count = 2 },
+                new { weekStart = "2026-11-23", count = 5 },
+            },
+        });
+
+        var chart = page.Locator("baryodev-pwa-dashboard .pwa-chart svg");
+        await chart.WaitForAsync();
+
+        (await chart.Locator("rect.bar").CountAsync()).ShouldBe(3);
+        var label = await chart.GetAttributeAsync("aria-label");
+        label.ShouldNotBeNull();
+        label.ShouldContain("7 in total");
+        label.ShouldContain("Week of 2026-11-23: 5");
+        (await page.Locator("baryodev-pwa-dashboard .pwa-chart-empty").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Weekly_chart_shows_the_empty_state_when_every_week_is_zero()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Weekly = new object[]
+            {
+                new { weekStart = "2026-11-16", count = 0 },
+                new { weekStart = "2026-11-23", count = 0 },
+            },
+        });
+
+        var empty = page.Locator("baryodev-pwa-dashboard .pwa-chart-empty");
+        await empty.WaitForAsync();
+
+        (await empty.InnerTextAsync()).ShouldContain("No installs in the last 2 weeks.");
+        (await page.Locator("baryodev-pwa-dashboard .pwa-chart svg").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
     public async Task Api_error_shows_the_error_state()
     {
         var page = await OpenDashboard(new DashboardResponses { Status = 500 });
@@ -169,7 +212,7 @@ public class DashboardBehaviourTests
             lock (authHeaders)
             {
                 authHeaders.Add(route.Request.Headers.GetValueOrDefault("authorization"));
-                if (authHeaders.Count == 3)
+                if (authHeaders.Count == 4)
                 {
                     allSent.TrySetResult();
                 }
@@ -181,7 +224,7 @@ public class DashboardBehaviourTests
         await page.GotoAsync("/backoffice-preview.html");
         await allSent.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        authHeaders.Count.ShouldBe(3);
+        authHeaders.Count.ShouldBe(4);
         authHeaders.ShouldAllBe(h => h == "Bearer stub-token");
     }
 
@@ -252,7 +295,9 @@ public class DashboardBehaviourTests
             ? responses.Summary
             : url.Contains("/readiness")
                 ? responses.Readiness
-                : responses.Rows;
+                : url.Contains("/installs/weekly")
+                    ? responses.Weekly
+                    : responses.Rows;
 
         await route.FulfillAsync(new()
         {
@@ -278,6 +323,7 @@ public class DashboardBehaviourTests
             checks = Array.Empty<object>(),
         };
         public object Rows { get; init; } = Array.Empty<object>();
+        public object Weekly { get; init; } = Array.Empty<object>();
         public TaskCompletionSource? Release { get; init; }
     }
 }
