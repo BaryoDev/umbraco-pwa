@@ -135,7 +135,7 @@ internal class PwaInstallService : IPwaInstallService
         }
 
         // DeviceId breaks ties so rows sharing a lastSeenAt cannot swap between pages.
-        sql = sql.OrderBy<PwaInstallDto>(x => x.LastSeenAt).Append("DESC")
+        sql = sql.OrderByDescending<PwaInstallDto>(x => x.LastSeenAt)
             .OrderBy<PwaInstallDto>(x => x.DeviceId);
 
         var db = scope.Database;
