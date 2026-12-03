@@ -829,11 +829,13 @@ self.addEventListener("fetch", (event) => {
     var showOffline = function () {
       if (suppressedHere()) return;
       var show = function () {
-        // The connection may have come back before the page finished loading.
-        if (navigator.onLine === false) notice("bd-pwa-offline", OFFLINE_TEXT, null, null, OFFLINE_DISMISS);
+        notice("bd-pwa-offline", OFFLINE_TEXT, null, null, OFFLINE_DISMISS);
       };
       if (document.body) show();
-      else document.addEventListener("DOMContentLoaded", show);
+      else document.addEventListener("DOMContentLoaded", function () {
+        // The connection may have come back before the page finished loading.
+        if (navigator.onLine === false) show();
+      });
     };
     window.addEventListener("offline", showOffline);
     window.addEventListener("online", function () {
