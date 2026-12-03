@@ -257,3 +257,48 @@ jobs:
           # in total. Comparing the two would fail the job for the skips rather than for a defect.
           test "${PASSED:-0}" -ge 5 || { echo "expected at least 5 passing browser tests, got ${PASSED:-0}"; exit 1; }
           test "${FAILED:-1}" = "0" || { echo "$FAILED browser test(s) failed"; exit 1; }
+
+  # The demo image is only built on the VM at deploy time, so a base image the app cannot run on
+  # (a net10.0 app on the .NET 11 runtime, #197) was invisible until the demo was already down.
+  # This builds the same image with the same context and asks the running container for /build-info.
+  # Not a required check.
+  demo-image:
+    runs-on: ubuntu-latest
+    name: Demo image builds and answers /build-info
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the demo image
+        run: docker build -f tests/TestSite/Dockerfile -t umbraco-pwa-demo:ci .
+
+      # Same variables as deploy/docker-compose.yml. The values are throwaway: the container is
+      # discarded with the job and is never reachable from outside the runner.
+      - name: Start the container
+        run: >
+          docker run -d --name demo -p 127.0.0.1:5301:8080
+          -e ASPNETCORE_ENVIRONMENT=Production
+          -e ASPNETCORE_HTTP_PORTS=8080
+          -e Umbraco__CMS__Unattended__UnattendedUserEmail=ci@example.com
+          -e Umbraco__CMS__Unattended__UnattendedUserPassword=CiOnly-Throwaway-1234!
+          -e Umbraco__CMS__Imaging__HMACSecretKey="$(openssl rand -base64 48)"
+          umbraco-pwa-demo:ci
+
+      - name: Wait for /build-info
+        run: |
+          for i in $(seq 1 60); do
+            code=$(curl -s -o body.json -w '%{http_code}' http://localhost:5301/build-info || true)
+            if [ "$code" = "200" ] && grep -q '"version"' body.json; then
+              cat body.json; echo
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "no 200 with a version within 120 seconds (last status: $code)"
+          exit 1
+
+      - name: Container logs
+        if: failure()
+        run: docker logs demo
