@@ -67,6 +67,17 @@ are the difference between the package working and appearing not to.
 | `InstallPrompt.MinVisits` | `2` | The visit on which the install prompt may first show. Visits are counted by day. `0` or `1` allows the first visit |
 | `InstallPrompt.MinScrollPercent` | `50` | Percent of the page the visitor must scroll first |
 | `InstallPrompt.MinSecondsOnPage` | `30` | Seconds on one page that also count. Scroll or time is enough |
+| `UpdateNotice.Enabled` | `false` | Off by default. Set to `true` to show a small "reload" notice when a new version takes over an open page. Never on a first install, and hidden on `InstallPrompt.HideOnPaths` |
+| `UpdateNotice.Message` | `A new version is available.` | The notice text |
+| `UpdateNotice.ButtonText` | `Reload` | The button text. The page only reloads when it is clicked |
+| `UpdateNotice.DismissText` | `Dismiss` | The accessible label of the button that closes the notice without reloading. Blank falls back to the default, as for `ButtonText` |
+
+To turn the update notice on and set its texts:
+
+```json
+"UpdateNotice": {
+  "Enabled": true, "Message": "A new version is ready.", "ButtonText": "Reload now" }
+```
 
 The install prompt waits for an engaged visitor. It shows on their second visit or later, and only
 after they scroll half a page or stay 30 seconds. Set `MinScrollPercent` or `MinSecondsOnPage` to

@@ -158,6 +158,7 @@ namespace BaryoDev.Umbraco.Pwa
         public BaryoDev.Umbraco.Pwa.PwaServiceWorkerOptions ServiceWorker { get; set; }
         public bool TrackInstalledOnly { get; set; }
         public bool TrackInstalls { get; set; }
+        public BaryoDev.Umbraco.Pwa.PwaUpdateNoticeOptions UpdateNotice { get; set; }
     }
     public class PwaServiceWorkerOptions
     {
@@ -168,6 +169,14 @@ namespace BaryoDev.Umbraco.Pwa
         public string NavigationFallback { get; set; }
         public System.Collections.Generic.List<string> SkipPaths { get; set; }
         public string? Version { get; set; }
+    }
+    public class PwaUpdateNoticeOptions
+    {
+        public PwaUpdateNoticeOptions() { }
+        public string ButtonText { get; set; }
+        public string DismissText { get; set; }
+        public bool Enabled { get; set; }
+        public string Message { get; set; }
     }
 }
 namespace BaryoDev.Umbraco.Pwa.Services
