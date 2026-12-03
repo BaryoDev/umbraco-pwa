@@ -103,8 +103,32 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
                     form_factor = CleanFormFactor(s.FormFactor),
                     label = string.IsNullOrWhiteSpace(s.Label) ? null : s.Label,
                 }),
+            shortcuts = ValidShortcuts(m) is { Count: > 0 } shortcuts
+                ? shortcuts.Select(s => new
+                {
+                    name = s.Name,
+                    short_name = string.IsNullOrWhiteSpace(s.ShortName) ? null : s.ShortName,
+                    description = string.IsNullOrWhiteSpace(s.Description) ? null : s.Description,
+                    url = s.Url,
+                    icons = s.Icons.Count == 0
+                        ? null
+                        : s.Icons.Select(i => new
+                        {
+                            src = i.Src,
+                            sizes = i.Sizes,
+                            type = i.Type,
+                            purpose = i.Purpose,
+                        }),
+                })
+                : null,
         }, Json);
     }
+
+    /// <summary>Shortcuts with both a name and a url. The rest are dropped, as with launch_handler.</summary>
+    internal static List<PwaShortcut> ValidShortcuts(PwaManifestOptions m) =>
+        m.Shortcuts.Where(s => s is not null
+            && !string.IsNullOrWhiteSpace(s.Name)
+            && !string.IsNullOrWhiteSpace(s.Url)).ToList();
 
     /// <summary>The form factors the spec defines. Anything else is dropped, as with launch_handler.</summary>
     internal static string? CleanFormFactor(string? value)

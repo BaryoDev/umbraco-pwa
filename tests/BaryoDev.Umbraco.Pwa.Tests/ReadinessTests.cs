@@ -587,6 +587,80 @@ public class ReadinessTests
             .ShouldAllBe(c => c.Advisory);
     }
 
+    private async Task<PwaCheck> ShortcutCheck(params PwaShortcut[] shortcuts)
+    {
+        var options = _site.Resolve<IOptionsMonitor<PwaOptions>>().CurrentValue;
+        var original = options.Manifest.Shortcuts.ToList();
+
+        try
+        {
+            options.Manifest.Shortcuts = [.. shortcuts];
+            return (await Check()).Checks.Single(c => c.Name == "App shortcuts");
+        }
+        finally
+        {
+            options.Manifest.Shortcuts = original;
+        }
+    }
+
+    private static PwaIcon Icon(string sizes) => new() { Src = "/i.png", Sizes = sizes };
+
+    [Fact]
+    public async Task No_shortcuts_passes_the_advisory_as_optional()
+    {
+        var check = await ShortcutCheck();
+
+        check.Passed.ShouldBeTrue();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("Optional");
+    }
+
+    [Fact]
+    public async Task A_shortcut_without_a_name_or_url_is_named_as_left_out()
+    {
+        var check = await ShortcutCheck(
+            new PwaShortcut { Url = "/no-name", Icons = [Icon("96x96")] },
+            new PwaShortcut { Name = "No url", Icons = [Icon("96x96")] });
+
+        check.Passed.ShouldBeFalse();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("'/no-name' (no name)");
+        check.Detail.ShouldContain("'No url' (no url)");
+    }
+
+    [Fact]
+    public async Task A_shortcut_without_a_96px_icon_is_named_as_getting_a_generic_one()
+    {
+        var check = await ShortcutCheck(
+            new PwaShortcut { Name = "Small", Url = "/small", Icons = [Icon("48x48")] },
+            new PwaShortcut { Name = "None", Url = "/none" },
+            new PwaShortcut { Name = "Fine", Url = "/fine", Icons = [Icon("192x192")] });
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("'Small'");
+        check.Detail.ShouldContain("'None'");
+        check.Detail.ShouldNotContain("'Fine'");
+        check.Detail.ShouldContain("generic");
+    }
+
+    [Fact]
+    public async Task A_complete_shortcut_passes_the_advisory()
+    {
+        var check = await ShortcutCheck(
+            new PwaShortcut { Name = "Fine", Url = "/fine", Icons = [Icon("96x96")] });
+
+        check.Passed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task The_shortcuts_advisory_never_blocks()
+    {
+        var check = await ShortcutCheck(new PwaShortcut());
+
+        check.Passed.ShouldBeFalse();
+        check.Advisory.ShouldBeTrue();
+    }
+
     [Fact]
     public async Task A_start_url_at_an_empty_site_root_is_reported()
     {

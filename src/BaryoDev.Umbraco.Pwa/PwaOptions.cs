@@ -218,6 +218,13 @@ public class PwaManifestOptions
     public List<PwaScreenshot> Screenshots { get; set; } = new();
 
     /// <summary>
+    /// App shortcuts, shown on long-press of the installed icon on Android and in the desktop
+    /// jump list. An entry without a Name or a Url is left out of the manifest and the readiness
+    /// check names it. The key is omitted when no valid entry remains. iOS ignores shortcuts.
+    /// </summary>
+    public List<PwaShortcut> Shortcuts { get; set; } = new();
+
+    /// <summary>
     /// Controls whether launching the app opens a new window or focuses an existing one.
     /// One of "auto", "focus-existing", "navigate-existing" or "navigate-new". An unrecognised
     /// value is ignored and the key is left out of the manifest.
@@ -262,6 +269,22 @@ public class PwaScreenshot
 
     /// <summary>Accessible description of the screenshot.</summary>
     public string? Label { get; set; }
+}
+
+public class PwaShortcut
+{
+    /// <summary>Required. An entry without one is left out of the manifest.</summary>
+    public string? Name { get; set; }
+
+    public string? ShortName { get; set; }
+
+    public string? Description { get; set; }
+
+    /// <summary>Required. Written to the manifest as configured, like <c>start_url</c>.</summary>
+    public string? Url { get; set; }
+
+    /// <summary>Android wants at least one 96x96 icon, otherwise it shows a generic one.</summary>
+    public List<PwaIcon> Icons { get; set; } = new();
 }
 
 public class PwaServiceWorkerOptions

@@ -232,6 +232,7 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
         checks.Add(ImportScriptsCheck(o));
 
         checks.Add(ScreenshotsCheck(m));
+        checks.Add(ShortcutsCheck(m));
 
         checks.Add(new PwaCheck
         {
@@ -320,6 +321,63 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
                       + string.Join("; ", missing)
                       + ". Add them in BaryoDev:Pwa:Manifest:Screenshots.",
         };
+    }
+
+    /// <summary>Advisory: names shortcuts left out of the manifest and those without a usable icon.</summary>
+    private static PwaCheck ShortcutsCheck(PwaManifestOptions m)
+    {
+        var configured = m.Shortcuts.Where(s => s is not null).ToList();
+        if (configured.Count == 0)
+        {
+            return new PwaCheck
+            {
+                Name = "App shortcuts",
+                Passed = true,
+                Advisory = true,
+                Detail = "Optional. None configured. Add them in BaryoDev:Pwa:Manifest:Shortcuts.",
+            };
+        }
+
+        var dropped = configured
+            .Where(s => string.IsNullOrWhiteSpace(s.Name) || string.IsNullOrWhiteSpace(s.Url))
+            .Select(s => string.IsNullOrWhiteSpace(s.Name)
+                ? (string.IsNullOrWhiteSpace(s.Url) ? "(no name or url)" : "'" + s.Url + "' (no name)")
+                : "'" + s.Name + "' (no url)")
+            .ToList();
+
+        var noIcon = PwaAssetGenerator.ValidShortcuts(m)
+            .Where(s => !s.Icons.Any(HasLargeEnoughSize))
+            .Select(s => "'" + s.Name + "'")
+            .ToList();
+
+        var notes = new List<string>();
+        if (dropped.Count > 0)
+            notes.Add("left out of the manifest for a missing name or url: " + string.Join(", ", dropped));
+        if (noIcon.Count > 0)
+            notes.Add("no 96x96 or larger icon, so Android shows a generic one: " + string.Join(", ", noIcon));
+
+        return new PwaCheck
+        {
+            Name = "App shortcuts",
+            Passed = notes.Count == 0,
+            Advisory = true,
+            Detail = notes.Count == 0
+                ? "Every shortcut has a name, a url and a 96x96 or larger icon."
+                : string.Join("; ", notes) + ". Fix BaryoDev:Pwa:Manifest:Shortcuts.",
+        };
+    }
+
+    private static bool HasLargeEnoughSize(PwaIcon icon)
+    {
+        foreach (var size in (icon.Sizes ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = size.ToLowerInvariant().Split('x');
+            if (parts.Length == 2 && int.TryParse(parts[0], out var w) && int.TryParse(parts[1], out var h)
+                && w >= 96 && h >= 96)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>Reports ImportScripts entries the worker dropped for not being root-relative paths.</summary>

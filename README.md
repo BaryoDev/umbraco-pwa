@@ -71,6 +71,23 @@ is left out of the manifest, and the readiness check (advisory, never blocking) 
 }
 ```
 
+Shortcuts are optional. They appear on long-press of the installed icon on Android and in the
+desktop jump list; iOS ignores them. An entry needs a `Name` and a `Url`, otherwise it is left out
+of the manifest. `Url` is written as configured, so it is not prefixed with the path base. Android
+shows a generic icon for a shortcut without a 96x96 or larger icon. The readiness check (advisory,
+never blocking) names both problems.
+
+```jsonc
+"Manifest": {
+  "Shortcuts": [
+    {
+      "Name": "Latest posts", "ShortName": "Blog", "Description": "Read the blog", "Url": "/blog",
+      "Icons": [ { "Src": "/media/blog-96.png", "Sizes": "96x96", "Type": "image/png" } ]
+    }
+  ]
+}
+```
+
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `TrackInstalls` | `true` | Off leaves the app behaviour and collects nothing |
