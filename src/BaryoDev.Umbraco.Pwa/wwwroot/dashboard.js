@@ -23,6 +23,11 @@ class BaryoDevPwaDashboard extends Base {
   #state = "loading"; // loading | ready | error
   #error = "";
   #installedOnly = false;
+  #skip = 0;
+  #take = 0; // the server's page size, read from each response
+  #total = 0;
+  #pageError = "";
+  #pageRequest = 0;
   #auth = null;
 
   connectedCallback() {
@@ -36,17 +41,18 @@ class BaryoDevPwaDashboard extends Base {
     this.#render();
 
     try {
-      const [summary, readiness, rows, weekly] = await Promise.all([
+      const [summary, readiness, page, weekly] = await Promise.all([
         this.#get(`${API}/summary`),
         this.#get(`${API}/readiness`),
-        this.#get(`${API}/installs?installedOnly=${this.#installedOnly}`),
+        this.#get(this.#pageUrl(this.#skip)),
         this.#get(`${API}/installs/weekly?weeks=12`).catch(() => null),
       ]);
       this.#weeklyFailed = !Array.isArray(weekly);
       this.#weekly = this.#weeklyFailed ? [] : weekly;
       this.#summary = summary;
       this.#readiness = readiness;
-      this.#rows = rows;
+      this.#applyPage(page);
+      this.#pageError = "";
       this.#state = "ready";
     } catch (err) {
       this.#error = err && err.message ? err.message : "Could not load install data.";
@@ -54,6 +60,39 @@ class BaryoDevPwaDashboard extends Base {
     }
 
     this.#render();
+  }
+
+  // No take is sent, so the page size is whatever the server defaults to.
+  #pageUrl(skip) {
+    return `${API}/installs/page?skip=${skip}&installedOnly=${this.#installedOnly}`;
+  }
+
+  #applyPage(page) {
+    this.#rows = Array.isArray(page && page.items) ? page.items : [];
+    this.#total = Number(page && page.total) || 0;
+    this.#skip = Number(page && page.skip) || 0;
+    this.#take = Number(page && page.take) || this.#rows.length;
+  }
+
+  // Reloads the table only, so the stats and the chart stay as they are.
+  async #loadPage(skip, focusId) {
+    const request = ++this.#pageRequest;
+    try {
+      const page = await this.#get(this.#pageUrl(skip));
+      if (request !== this.#pageRequest) return;
+      this.#applyPage(page);
+      this.#pageError = "";
+    } catch (err) {
+      if (request !== this.#pageRequest) return;
+      this.#pageError = err && err.message ? err.message : "Could not load install data.";
+    }
+    this.#render();
+
+    let target = this.querySelector(`#${focusId}`);
+    if (!target || target.hasAttribute("disabled")) {
+      target = this.querySelector("#pwa-prev:not([disabled]), #pwa-next:not([disabled])");
+    }
+    if (target) target.focus();
   }
 
   async #get(url) {
@@ -94,6 +133,7 @@ class BaryoDevPwaDashboard extends Base {
 
   #onToggleInstalled = (e) => {
     this.#installedOnly = !!e.target.checked;
+    this.#skip = 0;
     this.#load();
   };
 
@@ -171,6 +211,19 @@ class BaryoDevPwaDashboard extends Base {
 
     const toggle = this.querySelector("#installed-only");
     if (toggle) toggle.addEventListener("change", this.#onToggleInstalled);
+
+    const prev = this.querySelector("#pwa-prev");
+    if (prev) {
+      prev.addEventListener("click", () => {
+        if (this.#skip > 0) this.#loadPage(Math.max(0, this.#skip - this.#take), "pwa-prev");
+      });
+    }
+    const next = this.querySelector("#pwa-next");
+    if (next) {
+      next.addEventListener("click", () => {
+        if (this.#skip + this.#take < this.#total) this.#loadPage(this.#skip + this.#take, "pwa-next");
+      });
+    }
 
     const retry = this.querySelector("#retry");
     if (retry) retry.addEventListener("click", () => this.#load());
@@ -299,8 +352,31 @@ class BaryoDevPwaDashboard extends Base {
     </div>`;
   }
 
+  #pager() {
+    const from = this.#total ? this.#skip + 1 : 0;
+    const to = this.#skip + this.#rows.length;
+    const atStart = this.#skip <= 0;
+    const atEnd = this.#skip + this.#take >= this.#total;
+    return `
+      <div class="pwa-toolbar pwa-pager">
+        <uui-button id="pwa-prev" look="secondary" label="Previous page"
+          aria-label="Previous page" ${atStart ? "disabled" : ""}>Previous</uui-button>
+        <uui-button id="pwa-next" look="secondary" label="Next page"
+          aria-label="Next page" ${atEnd ? "disabled" : ""}>Next</uui-button>
+        <span class="pwa-detail" id="pwa-range">Showing ${from} to ${to} of ${this.#total}</span>
+      </div>`;
+  }
+
   #table() {
-    if (!this.#rows.length) {
+    if (this.#pageError) {
+      return `
+        <div class="pwa-empty pwa-page-error">
+          <p>${escapeHtml(this.#pageError)}</p>
+          <uui-button id="retry" look="secondary" label="Try again"></uui-button>
+        </div>`;
+    }
+
+    if (!this.#rows.length && this.#total === 0) {
       return `
         <div class="pwa-empty">
           <p><strong>Nothing recorded yet.</strong></p>
@@ -340,7 +416,8 @@ class BaryoDevPwaDashboard extends Base {
           </thead>
           <tbody>${rows}</tbody>
         </table>
-      </div>`;
+      </div>
+      ${this.#pager()}`;
   }
 }
 

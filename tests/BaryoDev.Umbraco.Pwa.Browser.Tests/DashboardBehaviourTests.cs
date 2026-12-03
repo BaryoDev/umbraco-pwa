@@ -171,6 +171,80 @@ public class DashboardBehaviourTests
     }
 
     [Fact]
+    public async Task First_page_shows_the_servers_items_and_the_range_line()
+    {
+        var page = await OpenDashboard(new DashboardResponses { Rows = Devices(5), PageSize = 2 });
+
+        await page.Locator("baryodev-pwa-dashboard tbody tr").First.WaitForAsync();
+
+        (await page.Locator("baryodev-pwa-dashboard tbody tr").CountAsync()).ShouldBe(2);
+        (await page.Locator("baryodev-pwa-dashboard #pwa-range").InnerTextAsync())
+            .ShouldBe("Showing 1 to 2 of 5");
+    }
+
+    [Fact]
+    public async Task Next_requests_skip_equal_to_take_and_shows_page_two()
+    {
+        var page = await OpenDashboard(new DashboardResponses { Rows = Devices(5), PageSize = 2 });
+        var skips = new List<string?>();
+        page.Request += (_, r) =>
+        {
+            if (r.Url.Contains("/installs/page"))
+            {
+                lock (skips)
+                {
+                    skips.Add(System.Web.HttpUtility.ParseQueryString(new Uri(r.Url).Query)["skip"]);
+                }
+            }
+        };
+
+        await page.Locator("baryodev-pwa-dashboard #pwa-next").ClickAsync();
+        await page.Locator("baryodev-pwa-dashboard #pwa-range")
+            .Filter(new() { HasTextString = "Showing 3 to 4 of 5" }).WaitForAsync();
+
+        lock (skips)
+        {
+            skips.ShouldBe(new List<string?> { "2" });
+        }
+        (await page.Locator("baryodev-pwa-dashboard tbody tr").First.InnerTextAsync())
+            .ShouldContain("device-003-a");
+        // Paging reloads the table only; the stats stay.
+        (await page.Locator("baryodev-pwa-dashboard .pwa-stats").CountAsync()).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Previous_is_disabled_on_page_one_and_Next_on_the_last_page()
+    {
+        var page = await OpenDashboard(new DashboardResponses { Rows = Devices(3), PageSize = 2 });
+        var prev = page.Locator("baryodev-pwa-dashboard #pwa-prev");
+        var next = page.Locator("baryodev-pwa-dashboard #pwa-next");
+        await next.WaitForAsync();
+
+        (await prev.GetAttributeAsync("disabled")).ShouldNotBeNull();
+        (await next.GetAttributeAsync("disabled")).ShouldBeNull();
+        (await next.GetAttributeAsync("aria-label")).ShouldBe("Next page");
+
+        await next.ClickAsync();
+        await page.Locator("baryodev-pwa-dashboard #pwa-range")
+            .Filter(new() { HasTextString = "Showing 3 to 3 of 3" }).WaitForAsync();
+
+        (await next.GetAttributeAsync("disabled")).ShouldNotBeNull();
+        (await prev.GetAttributeAsync("disabled")).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Zero_devices_shows_the_empty_state_without_a_pager()
+    {
+        var page = await OpenDashboard(new DashboardResponses { Rows = Array.Empty<object>() });
+
+        var empty = page.Locator("baryodev-pwa-dashboard .pwa-empty");
+        await empty.WaitForAsync();
+
+        (await empty.InnerTextAsync()).ShouldContain("Nothing recorded yet.");
+        (await page.Locator("baryodev-pwa-dashboard #pwa-next").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
     public async Task Api_error_shows_the_error_state()
     {
         var page = await OpenDashboard(new DashboardResponses { Status = 500 });
@@ -334,7 +408,7 @@ public class DashboardBehaviourTests
                 ? responses.Readiness
                 : url.Contains("/installs/weekly")
                     ? responses.Weekly
-                    : responses.Rows;
+                    : PageOf(responses, url);
 
         await route.FulfillAsync(new()
         {
@@ -343,6 +417,30 @@ public class DashboardBehaviourTests
             Body = JsonSerializer.Serialize(body, JsonOptions),
         });
     }
+
+    // Stands in for installs/page: slices Rows by the skip in the URL, and falls back to PageSize
+    // when no take is sent, as the server does with its default.
+    private static object PageOf(DashboardResponses responses, string url)
+    {
+        var rows = ((IEnumerable<object>)responses.Rows).ToArray();
+        var query = System.Web.HttpUtility.ParseQueryString(new Uri(url).Query);
+        var skip = int.TryParse(query["skip"], out var sk) ? sk : 0;
+        var take = int.TryParse(query["take"], out var tk) ? tk : responses.PageSize;
+        return new { items = rows.Skip(skip).Take(take).ToArray(), total = rows.Length, skip, take };
+    }
+
+    private static object[] Devices(int count) => Enumerable.Range(1, count)
+        .Select(i => (object)new
+        {
+            deviceId = $"device-{i:D3}-abcdef",
+            platform = "android",
+            installed = true,
+            displayMode = "standalone",
+            launchCount = i,
+            installedAt = "2026-08-26T10:00:00Z",
+            lastSeenAt = "2026-08-26T11:00:00Z",
+        })
+        .ToArray();
 
     private sealed class DashboardResponses
     {
@@ -361,6 +459,7 @@ public class DashboardBehaviourTests
             checks = Array.Empty<object>(),
         };
         public object Rows { get; init; } = Array.Empty<object>();
+        public int PageSize { get; init; } = 50;
         public object Weekly { get; init; } = Array.Empty<object>();
         public TaskCompletionSource? Release { get; init; }
     }
