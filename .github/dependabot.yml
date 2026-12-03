@@ -23,6 +23,18 @@ updates:
           - "Microsoft.Playwright*"
           - "PublicApiGenerator"
           - "Verify*"
+    # These are pinned only to lift what Umbraco brings past published advisories, so they follow
+    # Umbraco's major, not their own. MimeKit 5 is an empty meta-package and breaks Umbraco's
+    # MailKit 4 at startup (#195); the 11.x cryptography packages drop the net9.0 build (#185).
+    ignore:
+      - dependency-name: "MailKit"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "MimeKit"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.Security.Cryptography.Pkcs"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.Security.Cryptography.Xml"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
