@@ -3,7 +3,9 @@ using BaryoDev.Umbraco.Pwa.Models;
 using BaryoDev.Umbraco.Pwa.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using BaryoDev.Umbraco.Pwa.Persistence;
 using Shouldly;
+using Umbraco.Cms.Infrastructure.Scoping;
 
 namespace BaryoDev.Umbraco.Pwa.Tests;
 
@@ -180,6 +182,112 @@ public class DashboardApiTests
         result.ShouldBeOfType<BadRequestObjectResult>().StatusCode.ShouldBe(StatusCodes.Status400BadRequest);
     }
 
+    private static DateTime CurrentMonday()
+    {
+        var today = DateTime.UtcNow.Date;
+        return today.AddDays(-(((int)today.DayOfWeek + 6) % 7));
+    }
+
+    private void Seed(DateTime? installedAt, bool installed = true)
+    {
+        var now = DateTime.UtcNow;
+        using var scope = _site.Resolve<IScopeProvider>().CreateScope(autoComplete: true);
+        scope.Database.Insert(new PwaInstallDto
+        {
+            DeviceId = $"weekly-{Guid.NewGuid():N}",
+            Platform = "android",
+            DisplayMode = installed ? "standalone" : "browser",
+            Installed = installed,
+            FirstSeenAt = now,
+            LastSeenAt = now,
+            InstalledAt = installedAt,
+            LaunchCount = 1,
+        });
+    }
+
+    private async Task<Dictionary<DateOnly, int>> Weekly(int weeks = 12) =>
+        Body<IEnumerable<PwaInstallWeek>>(await Controller().WeeklyInstalls(weeks))
+            .ToDictionary(w => w.WeekStart, w => w.Count);
+
+    [Fact]
+    public async Task Weekly_installs_lists_every_week_oldest_first_starting_on_a_monday()
+    {
+        var weeks = Body<IEnumerable<PwaInstallWeek>>(await Controller().WeeklyInstalls(12)).ToList();
+
+        weeks.Count.ShouldBe(12);
+        weeks.ShouldAllBe(w => w.WeekStart.DayOfWeek == DayOfWeek.Monday);
+        weeks.Select(w => w.WeekStart).ShouldBe(weeks.Select(w => w.WeekStart).OrderBy(d => d));
+        for (var i = 1; i < weeks.Count; i++)
+        {
+            weeks[i].WeekStart.ShouldBe(weeks[i - 1].WeekStart.AddDays(7));
+        }
+
+        weeks[^1].WeekStart.ShouldBe(DateOnly.FromDateTime(CurrentMonday()));
+    }
+
+    [Fact]
+    public async Task Weekly_installs_buckets_on_the_monday_midnight_utc_boundary()
+    {
+        var monday = CurrentMonday();
+        var thisWeek = DateOnly.FromDateTime(monday);
+        var lastWeek = thisWeek.AddDays(-7);
+        var before = await Weekly();
+
+        Seed(monday);                                  // first instant of this week
+        Seed(monday.AddTicks(-1));                     // last instant of last week
+        Seed(monday.AddDays(-7));                      // first instant of last week
+        Seed(monday.AddDays(-7).AddTicks(-1));         // last instant of the week before
+
+        var after = await Weekly();
+
+        after[thisWeek].ShouldBe(before[thisWeek] + 1);
+        after[lastWeek].ShouldBe(before[lastWeek] + 2);
+        after[lastWeek.AddDays(-7)].ShouldBe(before[lastWeek.AddDays(-7)] + 1);
+    }
+
+    [Fact]
+    public async Task Weekly_installs_includes_empty_weeks_as_zero()
+    {
+        var weeks = await Weekly(52);
+
+        weeks.Count.ShouldBe(52);
+        // Nothing in this suite writes an install a year back, so the oldest week is empty.
+        weeks[DateOnly.FromDateTime(CurrentMonday()).AddDays(-7 * 51)].ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Weekly_installs_counts_only_installed_rows_inside_the_range()
+    {
+        var monday = CurrentMonday();
+        var thisWeek = DateOnly.FromDateTime(monday);
+        var before12 = await Weekly(12);
+        var before13 = await Weekly(13);
+
+        Seed(monday.AddHours(1), installed: false);
+        Seed(null, installed: false);
+        Seed(monday.AddDays(-7 * 12).AddHours(1));     // twelve weeks back: outside 12, inside 13
+
+        var after12 = await Weekly(12);
+        var after13 = await Weekly(13);
+
+        after12[thisWeek].ShouldBe(before12[thisWeek]);
+        after12.Values.Sum().ShouldBe(before12.Values.Sum());
+        after13.Values.Sum().ShouldBe(before13.Values.Sum() + 1);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(-4, 1)]
+    [InlineData(1, 1)]
+    [InlineData(52, 52)]
+    [InlineData(500, 52)]
+    public async Task Weekly_installs_clamps_weeks_to_1_through_52(int requested, int expected)
+    {
+        var weeks = Body<IEnumerable<PwaInstallWeek>>(await Controller().WeeklyInstalls(requested));
+
+        weeks.Count().ShouldBe(expected);
+    }
+
     [Fact]
     public async Task Readiness_returns_the_checks_rather_than_an_empty_body()
     {
@@ -201,6 +309,7 @@ public class DashboardApiTests
         {
             await controller.Summary(default),
             await controller.Installs(),
+            await controller.WeeklyInstalls(),
             await controller.Readiness(default),
         })
         {

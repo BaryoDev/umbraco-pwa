@@ -64,6 +64,16 @@ public class PwaInstallSummary
     public Dictionary<string, int> ByPlatform { get; set; } = new();
 }
 
+/// <summary>Installs recorded in one week. Weeks start on Monday at 00:00 UTC.</summary>
+public class PwaInstallWeek
+{
+    /// <summary>The Monday that starts the week, as a UTC date.</summary>
+    public DateOnly WeekStart { get; set; }
+
+    /// <summary>Browsers whose install was first recorded during the week.</summary>
+    public int Count { get; set; }
+}
+
 /// <summary>
 /// Whether a browser will actually offer to install this site, and if not, what is stopping it.
 /// </summary>

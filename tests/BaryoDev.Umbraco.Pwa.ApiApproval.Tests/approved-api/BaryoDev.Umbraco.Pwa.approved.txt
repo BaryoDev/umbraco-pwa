@@ -37,6 +37,10 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
         [Microsoft.AspNetCore.Mvc.HttpGet("summary")]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaInstallSummary), 200)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Summary(System.Threading.CancellationToken cancellationToken) { }
+        [Asp.Versioning.MapToApiVersion("1.0")]
+        [Microsoft.AspNetCore.Mvc.HttpGet("installs/weekly")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(System.Collections.Generic.IEnumerable<BaryoDev.Umbraco.Pwa.Models.PwaInstallWeek>), 200)]
+        public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> WeeklyInstalls([Microsoft.AspNetCore.Mvc.FromQuery] int weeks = 12, System.Threading.CancellationToken cancellationToken = default) { }
     }
     [Microsoft.AspNetCore.Authorization.AllowAnonymous]
     [Microsoft.AspNetCore.Mvc.ApiController]
@@ -88,6 +92,12 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public System.Collections.Generic.Dictionary<string, int> ByPlatform { get; set; }
         public int Installed { get; set; }
         public int TotalDevices { get; set; }
+    }
+    public class PwaInstallWeek
+    {
+        public PwaInstallWeek() { }
+        public int Count { get; set; }
+        public System.DateOnly WeekStart { get; set; }
     }
     public class PwaReadiness
     {
@@ -194,6 +204,7 @@ namespace BaryoDev.Umbraco.Pwa.Services
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaInstallModel>> GetAllAsync(bool installedOnly, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallSummary> GetSummaryAsync(System.Threading.CancellationToken ct = default);
+        System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaInstallWeek>> GetWeeklyInstallsAsync(int weeks = 12, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task ReportAsync(BaryoDev.Umbraco.Pwa.Models.PwaReportRequest report, System.Threading.CancellationToken ct = default);
     }
     public interface IPwaReadinessService
