@@ -53,7 +53,12 @@ internal class PwaInstallService : IPwaInstallService
         if (!IsWellFormedDeviceId(deviceId)) return;
 
         var displayMode = KnownDisplayModes.Contains(report.DisplayMode) ? report.DisplayMode : "browser";
-        var installed = report.Installed || displayMode is "standalone" or "fullscreen";
+        // A browser in F11 full screen also reports "fullscreen", so it only counts when the
+        // manifest asks for it, as the client script does.
+        var fullscreenIsInstall = string.Equals(options.Manifest.Display, "fullscreen", StringComparison.Ordinal);
+        var installed = report.Installed
+            || displayMode is "standalone"
+            || (displayMode is "fullscreen" && fullscreenIsInstall);
 
         if (options.TrackInstalledOnly && !installed) return;
 

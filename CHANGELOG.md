@@ -16,6 +16,10 @@ each covers and which test gates it.
 
 - Added a `packages.lock.json` for the package project, and CI and the release workflow restore with `--locked-mode`. The package reference ranges are unchanged, so supported Umbraco versions stay 16, 17 and 18.
 
+### Fixed
+
+- A browser in full screen (F11) is no longer stored as an install. The server counts `fullscreen` as installed only when `Manifest.Display` is `fullscreen`, as the client script already did ([#196](https://github.com/BaryoDev/umbraco-pwa/issues/196)). Rows stored before this fix are not changed, so a device that reported `fullscreen` while the manifest display was not `fullscreen` may still show as installed. Rows in the `BaryoDevPwaInstall` table where `displayMode` = 'fullscreen' and `installed` = 1 are candidates, not a certain list: `displayMode` holds only the latest report, so a real install that later reported `fullscreen` matches too. Check them before changing anything (`installedAt` shows when the flag was set)
+
 ### Security
 
 - Pinned MailKit and MimeKit 4.16.0, MessagePack 3.1.9 and, on net10.0, Microsoft.OpenApi 2.7.5. Umbraco brings older versions with published advisories, and a direct reference is the only way the fix reaches a site that installs this package. A site now resolves at least these versions.

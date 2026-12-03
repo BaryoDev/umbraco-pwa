@@ -74,6 +74,96 @@ public class OptionSwitchTests
         rows.ShouldContain(x => x.DeviceId == installedId && x.Installed);
     }
 
+    [Fact]
+    public async Task A_fullscreen_browser_is_not_installed_with_the_default_manifest()
+    {
+        var id = $"fullscreen-default-{Guid.NewGuid():N}";
+        var service = new PwaInstallService(
+            _site.Resolve<IScopeProvider>(),
+            new StaticOptionsMonitor(new PwaOptions()));
+
+        await service.ReportAsync(new PwaReportRequest
+        {
+            DeviceId = id, DisplayMode = "fullscreen", Platform = "windows", Installed = false,
+        });
+
+        var rows = await _site.Resolve<IPwaInstallService>().GetAllAsync(false);
+        rows.ShouldContain(x => x.DeviceId == id && !x.Installed);
+    }
+
+    [Fact]
+    public async Task TrackInstalledOnly_ignores_a_fullscreen_browser_with_the_default_manifest()
+    {
+        var id = $"fullscreen-tracked-{Guid.NewGuid():N}";
+        var service = new PwaInstallService(
+            _site.Resolve<IScopeProvider>(),
+            new StaticOptionsMonitor(new PwaOptions { TrackInstalledOnly = true }));
+
+        await service.ReportAsync(new PwaReportRequest
+        {
+            DeviceId = id, DisplayMode = "fullscreen", Platform = "windows", Installed = false,
+        });
+
+        (await _site.Resolve<IPwaInstallService>().GetAllAsync(false)).ShouldNotContain(x => x.DeviceId == id);
+    }
+
+    [Fact]
+    public async Task Fullscreen_counts_as_installed_when_the_manifest_asks_for_fullscreen()
+    {
+        var id = $"fullscreen-manifest-{Guid.NewGuid():N}";
+        var options = new PwaOptions();
+        options.Manifest.Display = "fullscreen";
+        var service = new PwaInstallService(
+            _site.Resolve<IScopeProvider>(),
+            new StaticOptionsMonitor(options));
+
+        await service.ReportAsync(new PwaReportRequest
+        {
+            DeviceId = id, DisplayMode = "fullscreen", Platform = "android", Installed = false,
+        });
+
+        var rows = await _site.Resolve<IPwaInstallService>().GetAllAsync(false);
+        rows.ShouldContain(x => x.DeviceId == id && x.Installed);
+    }
+
+    [Fact]
+    public async Task A_fullscreen_report_with_installed_true_is_stored_as_installed()
+    {
+        var id = $"fullscreen-flag-{Guid.NewGuid():N}";
+        var service = new PwaInstallService(
+            _site.Resolve<IScopeProvider>(),
+            new StaticOptionsMonitor(new PwaOptions()));
+
+        await service.ReportAsync(new PwaReportRequest
+        {
+            DeviceId = id, DisplayMode = "fullscreen", Platform = "windows", Installed = true,
+        });
+
+        var rows = await _site.Resolve<IPwaInstallService>().GetAllAsync(false);
+        rows.ShouldContain(x => x.DeviceId == id && x.Installed);
+    }
+
+    [Fact]
+    public async Task An_installed_device_stays_installed_after_a_later_fullscreen_report()
+    {
+        var id = $"fullscreen-sticky-{Guid.NewGuid():N}";
+        var service = new PwaInstallService(
+            _site.Resolve<IScopeProvider>(),
+            new StaticOptionsMonitor(new PwaOptions()));
+
+        await service.ReportAsync(new PwaReportRequest
+        {
+            DeviceId = id, DisplayMode = "standalone", Platform = "windows", Installed = true,
+        });
+        await service.ReportAsync(new PwaReportRequest
+        {
+            DeviceId = id, DisplayMode = "fullscreen", Platform = "windows", Installed = false,
+        });
+
+        var rows = await _site.Resolve<IPwaInstallService>().GetAllAsync(false);
+        rows.ShouldContain(x => x.DeviceId == id && x.Installed);
+    }
+
     private sealed class StaticOptionsMonitor(PwaOptions value) : IOptionsMonitor<PwaOptions>
     {
         public PwaOptions CurrentValue { get; } = value;
