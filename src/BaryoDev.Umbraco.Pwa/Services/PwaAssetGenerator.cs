@@ -384,6 +384,7 @@ self.addEventListener("fetch", (event) => {
         var promptName = J(appName);
         var promptDescription = J(prompt.Description);
         var promptAccent = J(accent);
+        var promptAccentText = J(ContrastText(accent));
         var promptIcon = J(icon);
         var hideOn = JsonSerializer.Serialize(prompt.HideOnPaths.Select(p => p.ToLowerInvariant()).ToArray());
         var minVisits = Math.Max(0, prompt.MinVisits).ToString(CultureInfo.InvariantCulture);
@@ -392,7 +393,7 @@ self.addEventListener("fetch", (event) => {
 
         var update = o.UpdateNotice;
         var updateEnabled = update.Enabled ? "true" : "false";
-        var updateText = J(update.Message);
+        var updateText = J(string.IsNullOrWhiteSpace(update.Message) ? new PwaUpdateNoticeOptions().Message : update.Message);
         var updateButton = J(string.IsNullOrWhiteSpace(update.ButtonText) ? "Reload" : update.ButtonText);
         var updateDismiss = J(string.IsNullOrWhiteSpace(update.DismissText) ? "Dismiss" : update.DismissText);
 
@@ -411,6 +412,7 @@ self.addEventListener("fetch", (event) => {
   var APP_NAME = {{promptName}};
   var PROMPT_TEXT = {{promptDescription}};
   var ACCENT = {{promptAccent}};
+  var ACCENT_TEXT = {{promptAccentText}};
   var ICON = {{promptIcon}};
   var HIDE_ON = {{hideOn}};
   var DISMISS_KEY = "bd_pwa_dismissed";
@@ -620,6 +622,9 @@ self.addEventListener("fetch", (event) => {
 
   function suppressedHere() {
     var path = normalisePath(location.pathname);
+    // HIDE_ON holds site-relative prefixes, so drop the deployment base first.
+    var base = normalisePath(BASE);
+    if (base && (path === base || path.indexOf(base + "/") === 0)) path = path.slice(base.length) || "/";
     for (var i = 0; i < HIDE_ON.length; i++) {
       if (path.indexOf(HIDE_ON[i]) === 0) return true;
     }
@@ -664,7 +669,7 @@ self.addEventListener("fetch", (event) => {
       install.style.cssText = [
         "flex:0 0 auto", "border:0", "cursor:pointer", "border-radius:8px",
         "padding:9px 14px", "font-weight:600", "font-size:14px",
-        "background:" + ACCENT, "color:#fff"
+        "background:" + ACCENT, "color:" + ACCENT_TEXT
       ].join(";");
       install.addEventListener("click", function () {
         if (!deferred) return;
@@ -761,7 +766,7 @@ self.addEventListener("fetch", (event) => {
       button.style.cssText = [
         "flex:0 0 auto", "border:0", "cursor:pointer", "border-radius:8px",
         "padding:7px 12px", "font-weight:600", "font-size:14px",
-        "background:" + ACCENT, "color:#fff"
+        "background:" + ACCENT, "color:" + ACCENT_TEXT
       ].join(";");
       button.addEventListener("click", onClick);
       wrap.appendChild(button);
@@ -802,6 +807,28 @@ self.addEventListener("fetch", (event) => {
     }
 
     private static string J(string value) => JsonSerializer.Serialize(value);
+
+    // Black text on light accents, white on dark, white when the value is not a #rgb or #rrggbb colour.
+    private static string ContrastText(string color)
+    {
+        var hex = color.Trim();
+        if (!hex.StartsWith('#')) return "#fff";
+        hex = hex[1..];
+        if (hex.Length == 3) hex = string.Concat(hex.Select(c => new string(c, 2)));
+        if (hex.Length != 6 ||
+            !int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb))
+            return "#fff";
+
+        static double Lin(int v)
+        {
+            var s = v / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+
+        var lum = 0.2126 * Lin((rgb >> 16) & 0xFF) + 0.7152 * Lin((rgb >> 8) & 0xFF) + 0.0722 * Lin(rgb & 0xFF);
+        // Black wins when its contrast ratio against the accent beats white's.
+        return (lum + 0.05) / 0.05 > 1.05 / (lum + 0.05) ? "#000" : "#fff";
+    }
 
     private static string Coalesce(params string?[] candidates) =>
         candidates.FirstOrDefault(c => !string.IsNullOrWhiteSpace(c)) ?? string.Empty;
