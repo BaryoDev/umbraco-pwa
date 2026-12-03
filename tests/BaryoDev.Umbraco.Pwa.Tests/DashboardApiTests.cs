@@ -106,6 +106,81 @@ public class DashboardApiTests
     }
 
     [Fact]
+    public async Task InstallsPage_returns_consecutive_pages_in_GetAllAsync_order()
+    {
+        for (var i = 0; i < 3; i++) await Report($"page-{Guid.NewGuid():N}", installed: true);
+
+        var all = await _site.Resolve<IPwaInstallService>().GetAllAsync(installedOnly: false);
+        var first = Body<PwaInstallPage>(await Controller().InstallsPage(skip: 0, take: 2));
+        var second = Body<PwaInstallPage>(await Controller().InstallsPage(skip: 2, take: 2));
+
+        first.Items.Count.ShouldBe(2);
+        second.Items.Count.ShouldBe(2);
+        first.Items.Select(r => r.DeviceId).ShouldBe(all.Take(2).Select(r => r.DeviceId));
+        second.Items.Select(r => r.DeviceId).ShouldBe(all.Skip(2).Take(2).Select(r => r.DeviceId));
+        first.Items.Select(r => r.DeviceId).Intersect(second.Items.Select(r => r.DeviceId)).ShouldBeEmpty();
+        first.Items.Concat(second.Items).Select(r => r.LastSeenAt).ShouldBe(
+            first.Items.Concat(second.Items).Select(r => r.LastSeenAt).OrderByDescending(d => d));
+    }
+
+    [Fact]
+    public async Task InstallsPage_total_counts_all_rows_not_just_the_page()
+    {
+        await Report($"total-{Guid.NewGuid():N}", installed: true);
+        await Report($"total-{Guid.NewGuid():N}", installed: false);
+
+        var all = await _site.Resolve<IPwaInstallService>().GetAllAsync(installedOnly: false);
+        var page = Body<PwaInstallPage>(await Controller().InstallsPage(skip: 0, take: 1));
+
+        page.Items.Count.ShouldBe(1);
+        page.Total.ShouldBe(all.Count);
+        page.Skip.ShouldBe(0);
+        page.Take.ShouldBe(1);
+
+        var beyond = Body<PwaInstallPage>(await Controller().InstallsPage(skip: all.Count + 10, take: 5));
+        beyond.Items.ShouldBeEmpty();
+        beyond.Total.ShouldBe(all.Count);
+    }
+
+    [Fact]
+    public async Task InstallsPage_honours_installedOnly_in_rows_and_total()
+    {
+        var browserOnly = $"pagebrowser-{Guid.NewGuid():N}";
+        await Report(browserOnly, installed: false);
+        await Report($"pageinstalled-{Guid.NewGuid():N}", installed: true);
+
+        var installed = await _site.Resolve<IPwaInstallService>().GetAllAsync(installedOnly: true);
+        var page = Body<PwaInstallPage>(await Controller().InstallsPage(skip: 0, take: 500, installedOnly: true));
+
+        page.Total.ShouldBe(installed.Count);
+        page.Items.ShouldAllBe(r => r.Installed);
+        page.Items.ShouldNotContain(r => r.DeviceId == browserOnly);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(-5, 1)]
+    [InlineData(100000, 500)]
+    public async Task InstallsPage_clamps_take_to_1_through_500(int requested, int expected)
+    {
+        await Report($"clamp-{Guid.NewGuid():N}", installed: true);
+
+        var page = Body<PwaInstallPage>(await Controller().InstallsPage(skip: 0, take: requested));
+
+        page.Take.ShouldBe(expected);
+        page.Items.Count.ShouldBeLessThanOrEqualTo(expected);
+        if (expected == 1) page.Items.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task InstallsPage_rejects_a_negative_skip_with_400()
+    {
+        var result = await Controller().InstallsPage(skip: -1);
+
+        result.ShouldBeOfType<BadRequestObjectResult>().StatusCode.ShouldBe(StatusCodes.Status400BadRequest);
+    }
+
+    [Fact]
     public async Task Readiness_returns_the_checks_rather_than_an_empty_body()
     {
         var readiness = Body<PwaReadiness>(await Controller().Readiness(default));
