@@ -587,20 +587,81 @@ public class ReadinessTests
             .ShouldAllBe(c => c.Advisory);
     }
 
-    private async Task<PwaCheck> ShortcutCheck(params PwaShortcut[] shortcuts)
+    private async Task<PwaCheck> ShortcutCheck(params PwaShortcut[] shortcuts) =>
+        await ShortcutCheckInScope(null, shortcuts);
+
+    private async Task<PwaCheck> ShortcutCheckInScope(string? scope, params PwaShortcut[] shortcuts)
     {
         var options = _site.Resolve<IOptionsMonitor<PwaOptions>>().CurrentValue;
         var original = options.Manifest.Shortcuts.ToList();
+        var originalScope = options.Manifest.Scope;
 
         try
         {
+            options.Manifest.Scope = scope;
             options.Manifest.Shortcuts = [.. shortcuts];
             return (await Check()).Checks.Single(c => c.Name == "App shortcuts");
         }
         finally
         {
             options.Manifest.Shortcuts = original;
+            options.Manifest.Scope = originalScope;
         }
+    }
+
+    [Fact]
+    public async Task An_svg_icon_with_sizes_any_counts_as_large_enough()
+    {
+        var check = await ShortcutCheck(new PwaShortcut
+        {
+            Name = "Svg",
+            Url = "/svg",
+            Icons = [new PwaIcon { Src = "/i.svg", Sizes = "48x48 ANY", Type = "image/svg+xml" }],
+        });
+
+        check.Passed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_javascript_shortcut_url_is_left_out_and_named()
+    {
+        var check = await ShortcutCheck(
+            new PwaShortcut { Name = "Evil", Url = "javascript:alert(1)", Icons = [Icon("96x96")] });
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("'Evil'");
+        check.Detail.ShouldContain("not http or https");
+    }
+
+    [Fact]
+    public async Task An_absolute_shortcut_url_is_named()
+    {
+        var check = await ShortcutCheck(
+            new PwaShortcut { Name = "Away", Url = "https://other.example/x", Icons = [Icon("96x96")] });
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("'Away'");
+        check.Detail.ShouldContain("another origin");
+    }
+
+    [Fact]
+    public async Task A_shortcut_url_outside_the_scope_is_named()
+    {
+        var check = await ShortcutCheckInScope("/app/",
+            new PwaShortcut { Name = "Outside", Url = "/blog", Icons = [Icon("96x96")] });
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("'Outside'");
+        check.Detail.ShouldContain("outside Manifest.Scope");
+    }
+
+    [Fact]
+    public async Task A_relative_shortcut_url_inside_the_scope_passes()
+    {
+        var check = await ShortcutCheckInScope("/app/",
+            new PwaShortcut { Name = "Inside", Url = "/app/page?x=1", Icons = [Icon("96x96")] });
+
+        check.Passed.ShouldBeTrue();
     }
 
     private static PwaIcon Icon(string sizes) => new() { Src = "/i.png", Sizes = sizes };

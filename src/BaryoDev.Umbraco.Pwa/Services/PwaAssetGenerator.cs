@@ -82,6 +82,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             short_name = string.IsNullOrWhiteSpace(m.ShortName) ? name : m.ShortName,
             description = m.Description,
             start_url = m.StartUrl,
+            scope = string.IsNullOrWhiteSpace(m.Scope) ? null : m.Scope,
             display = m.Display,
             theme_color = m.ThemeColor,
             background_color = m.BackgroundColor,
@@ -110,25 +111,53 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
                     short_name = string.IsNullOrWhiteSpace(s.ShortName) ? null : s.ShortName,
                     description = string.IsNullOrWhiteSpace(s.Description) ? null : s.Description,
                     url = s.Url,
-                    icons = s.Icons.Count == 0
-                        ? null
-                        : s.Icons.Select(i => new
+                    icons = ShortcutIcons(s) is { Count: > 0 } shortcutIcons
+                        ? shortcutIcons.Select(i => new
                         {
                             src = i.Src,
                             sizes = i.Sizes,
                             type = i.Type,
                             purpose = i.Purpose,
-                        }),
+                        })
+                        : null,
                 })
                 : null,
         }, Json);
     }
 
-    /// <summary>Shortcuts with both a name and a url. The rest are dropped, as with launch_handler.</summary>
+    /// <summary>
+    /// Shortcuts with both a name and a url whose scheme, if any, is http or https. The rest are
+    /// dropped, as with launch_handler.
+    /// </summary>
     internal static List<PwaShortcut> ValidShortcuts(PwaManifestOptions m) =>
         m.Shortcuts.Where(s => s is not null
             && !string.IsNullOrWhiteSpace(s.Name)
-            && !string.IsNullOrWhiteSpace(s.Url)).ToList();
+            && !string.IsNullOrWhiteSpace(s.Url)
+            && !HasForeignScheme(s.Url)).ToList();
+
+    /// <summary>The icons of a shortcut that have a source. Blank ones are dropped.</summary>
+    internal static List<PwaIcon> ShortcutIcons(PwaShortcut s) =>
+        s.Icons.Where(i => i is not null && !string.IsNullOrWhiteSpace(i.Src)).ToList();
+
+    /// <summary>Whether a url has a scheme other than http or https, such as javascript: or data:.</summary>
+    internal static bool HasForeignScheme(string url)
+    {
+        var u = url.Trim();
+        var colon = u.IndexOf(':');
+        if (colon <= 0)
+        {
+            return false;
+        }
+
+        var scheme = u[..colon];
+        if (scheme.Any(c => c is '/' or '?' or '#'))
+        {
+            return false;
+        }
+
+        return !scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
+            && !scheme.Equals("https", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>The form factors the spec defines. Anything else is dropped, as with launch_handler.</summary>
     internal static string? CleanFormFactor(string? value)

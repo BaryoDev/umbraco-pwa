@@ -348,6 +348,44 @@ public class GeneratedAssetTests
     }
 
     [Fact]
+    public void Shortcuts_with_a_non_http_scheme_are_left_out()
+    {
+        var manifest = Generator(o => o.Manifest.Shortcuts =
+        [
+            new PwaShortcut { Name = "Js", Url = "javascript:alert(1)" },
+            new PwaShortcut { Name = "Data", Url = "data:text/html,x" },
+            new PwaShortcut { Name = "Kept", Url = "/kept" },
+        ]).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        var list = doc.RootElement.GetProperty("shortcuts");
+
+        list.GetArrayLength().ShouldBe(1);
+        list[0].GetProperty("name").GetString().ShouldBe("Kept");
+    }
+
+    [Fact]
+    public void Shortcut_icons_with_a_blank_src_are_left_out_and_all_blank_means_no_icons()
+    {
+        var manifest = Generator(o => o.Manifest.Shortcuts =
+        [
+            new PwaShortcut
+            {
+                Name = "Mixed",
+                Url = "/mixed",
+                Icons = [new PwaIcon { Src = " ", Sizes = "96x96" }, new PwaIcon { Src = "/i.png", Sizes = "96x96" }],
+            },
+            new PwaShortcut { Name = "Blank", Url = "/blank", Icons = [new PwaIcon { Src = "", Sizes = "96x96" }] },
+        ]).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        var list = doc.RootElement.GetProperty("shortcuts");
+
+        list[0].GetProperty("icons").GetArrayLength().ShouldBe(1);
+        list[1].TryGetProperty("icons", out _).ShouldBeFalse();
+    }
+
+    [Fact]
     public void The_manifest_omits_shortcuts_when_none_are_valid()
     {
         var manifest = Generator(o => o.Manifest.Shortcuts = [new PwaShortcut { Name = "No url" }]).Manifest();

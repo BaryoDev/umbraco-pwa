@@ -199,6 +199,12 @@ public class PwaManifestOptions
 
     public string StartUrl { get; set; } = "/";
 
+    /// <summary>
+    /// Optional manifest scope, a root-relative path such as <c>/app/</c>. When set it is emitted
+    /// as <c>scope</c>, and the readiness check names shortcuts that point outside it.
+    /// </summary>
+    public string? Scope { get; set; }
+
     /// <summary>Colours the OS chrome around the installed app.</summary>
     public string ThemeColor { get; set; } = "#ffffff";
 

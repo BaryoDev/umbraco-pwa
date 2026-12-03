@@ -345,14 +345,38 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
                 : "'" + s.Name + "' (no url)")
             .ToList();
 
-        var noIcon = PwaAssetGenerator.ValidShortcuts(m)
-            .Where(s => !s.Icons.Any(HasLargeEnoughSize))
+        var foreignScheme = configured
+            .Where(s => !string.IsNullOrWhiteSpace(s.Name) && !string.IsNullOrWhiteSpace(s.Url)
+                && PwaAssetGenerator.HasForeignScheme(s.Url))
+            .Select(s => "'" + s.Name + "'")
+            .ToList();
+
+        var valid = PwaAssetGenerator.ValidShortcuts(m);
+        var absolute = valid
+            .Where(s => IsAbsoluteHttpUrl(s.Url))
+            .Select(s => "'" + s.Name + "'")
+            .ToList();
+        var outsideScope = valid
+            .Where(s => !IsAbsoluteHttpUrl(s.Url) && IsOutsideScope(s.Url, m.Scope))
+            .Select(s => "'" + s.Name + "'")
+            .ToList();
+
+        var noIcon = valid
+            .Where(s => !PwaAssetGenerator.ShortcutIcons(s).Any(HasLargeEnoughSize))
             .Select(s => "'" + s.Name + "'")
             .ToList();
 
         var notes = new List<string>();
         if (dropped.Count > 0)
             notes.Add("left out of the manifest for a missing name or url: " + string.Join(", ", dropped));
+        if (foreignScheme.Count > 0)
+            notes.Add("left out of the manifest because the url scheme is not http or https: "
+                + string.Join(", ", foreignScheme));
+        if (absolute.Count > 0)
+            notes.Add("absolute url, and browsers ignore shortcuts on another origin: "
+                + string.Join(", ", absolute));
+        if (outsideScope.Count > 0)
+            notes.Add("url is outside Manifest.Scope '" + m.Scope + "': " + string.Join(", ", outsideScope));
         if (noIcon.Count > 0)
             notes.Add("no 96x96 or larger icon, so Android shows a generic one: " + string.Join(", ", noIcon));
 
@@ -367,10 +391,39 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
         };
     }
 
+    private static bool IsAbsoluteHttpUrl(string url) =>
+        url.Trim().StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+        || url.Trim().StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+        || url.Trim().StartsWith("//", StringComparison.Ordinal);
+
+    private static bool IsOutsideScope(string url, string? scope)
+    {
+        if (string.IsNullOrWhiteSpace(scope))
+            return false;
+
+        var path = url.Trim();
+        var cut = path.IndexOfAny(['?', '#']);
+        if (cut >= 0)
+            path = path[..cut];
+        if (!path.StartsWith('/'))
+            path = "/" + path;
+
+        var prefix = scope.Trim();
+        if (!prefix.StartsWith('/'))
+            prefix = "/" + prefix;
+        if (!prefix.EndsWith('/'))
+            prefix += "/";
+
+        return !(path + "/").StartsWith(prefix, StringComparison.Ordinal);
+    }
+
     private static bool HasLargeEnoughSize(PwaIcon icon)
     {
         foreach (var size in (icon.Sizes ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
+            if (size.Equals("any", StringComparison.OrdinalIgnoreCase))
+                return true;
+
             var parts = size.ToLowerInvariant().Split('x');
             if (parts.Length == 2 && int.TryParse(parts[0], out var w) && int.TryParse(parts[1], out var h)
                 && w >= 96 && h >= 96)
