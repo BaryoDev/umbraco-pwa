@@ -5,7 +5,7 @@
 # the one this was tested against. The digests are multi-arch indexes, so the arm64 build on the
 # VM and the amd64 build in CI both resolve. A digest also stops base-image security patches
 # arriving on their own: Dependabot watches this file and opens a PR when the tag moves.
-FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:2fa828c68761b1b8c23d7662dc134421b9d3b59fe1425fdbc80804e390cdb24d AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112 AS build
 WORKDIR /src
 
 COPY src/BaryoDev.Umbraco.Pwa/ ./src/BaryoDev.Umbraco.Pwa/
