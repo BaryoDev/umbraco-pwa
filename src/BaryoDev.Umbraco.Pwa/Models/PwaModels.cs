@@ -36,6 +36,12 @@ public class PwaReportRequest
 
     /// <summary>How many times the visitor dismissed the browser's install dialogue.</summary>
     public int? DismissCount { get; set; }
+
+    /// <summary>
+    /// True for a report that only carries funnel changes. It is not a page load, so the server leaves
+    /// the launch count and the launch fields alone.
+    /// </summary>
+    public bool FunnelOnly { get; set; }
 }
 
 /// <summary>How many installed devices run one service worker version.</summary>
@@ -122,8 +128,8 @@ public class PwaInstallWeek
 /// Install funnel totals: devices that could install, were shown the prompt, dismissed it, accepted it.
 /// </summary>
 /// <remarks>
-/// Chromium only. Safari has no beforeinstallprompt, so iOS devices never become eligible and are
-/// left out of every step, including the denominator. <see cref="PlatformsWithoutPromptApi"/> counts
+/// Chromium only. Safari and Firefox have no beforeinstallprompt, so those devices never become eligible
+/// and are left out of every step, including the denominator. <see cref="DevicesWithoutPromptApi"/> counts
 /// them so the gap is visible rather than silent.
 /// </remarks>
 public class PwaInstallFunnel
@@ -146,8 +152,8 @@ public class PwaInstallFunnel
     /// <summary>Devices whose last outcome was accepted.</summary>
     public int Accepted { get; set; }
 
-    /// <summary>Devices on iOS or an unrecognised platform that never fired beforeinstallprompt.</summary>
-    public int PlatformsWithoutPromptApi { get; set; }
+    /// <summary>Tracked devices that never fired beforeinstallprompt, on any platform, including every iOS device.</summary>
+    public int DevicesWithoutPromptApi { get; set; }
 }
 
 /// <summary>

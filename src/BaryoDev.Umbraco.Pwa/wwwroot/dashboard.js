@@ -427,11 +427,11 @@ class BaryoDevPwaDashboard extends Base {
     body.appendChild(rows);
 
     const notes = el("div", null, "pwa-funnel-notes");
-    const left = n(f.platformsWithoutPromptApi);
+    const left = n(f.devicesWithoutPromptApi);
     notes.appendChild(
       el(
         "p",
-        `The funnel is Chromium-only. iOS devices have no install prompt to measure, so they are left out of the denominator: ${left.toLocaleString()} ${left === 1 ? "device is" : "devices are"} left out.`,
+        `Only browsers that offer an install prompt (Chrome, Edge and other Chromium browsers) are counted. ${left.toLocaleString()} ${left === 1 ? "device on another browser is" : "devices on other browsers are"} left out, including every iOS device.`,
         "pwa-detail pwa-funnel-ios",
       ),
     );

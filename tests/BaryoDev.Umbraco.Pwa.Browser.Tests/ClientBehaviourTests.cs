@@ -398,6 +398,42 @@ public class ClientBehaviourTests
     }
 
     [Fact]
+    public async Task A_reload_on_an_eligible_device_with_nothing_new_sends_only_the_page_load_report()
+    {
+        var page = await FunnelPage(on: true);
+        await page.AddInitScriptAsync(
+            "if (!localStorage.getItem('bd_pwa_funnel')) localStorage.setItem('bd_pwa_funnel', JSON.stringify({ eligibleAt: '2026-01-01T00:00:00.000Z' }));");
+        var bodies = new List<string>();
+        page.Request += (_, r) =>
+        {
+            if (r.Method == "POST" && new Uri(r.Url).AbsolutePath == Report) bodies.Add(r.PostData ?? "");
+        };
+
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await OfferInstall(page, "accepted");
+        await page.ReloadAsync();
+        await OfferInstall(page, "accepted");
+        await page.WaitForTimeoutAsync(500);
+
+        // One report per page load, none for the unchanged funnel.
+        bodies.Count.ShouldBe(2);
+        bodies.ShouldAllBe(b => !b.Contains("funnelOnly"));
+    }
+
+    [Fact]
+    public async Task A_funnel_change_is_sent_as_a_funnel_only_report()
+    {
+        var page = await FunnelPage(on: true);
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+
+        var request = await FunnelReport(page, () => OfferInstall(page, "accepted"), "funnelOnly");
+
+        var body = JsonDocument.Parse(request.PostData!).RootElement;
+        body.GetProperty("funnelOnly").GetBoolean().ShouldBeTrue();
+        body.TryGetProperty("promptEligibleAt", out _).ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task With_the_funnel_off_nothing_is_stored_or_sent()
     {
         var page = await FunnelPage(on: false);

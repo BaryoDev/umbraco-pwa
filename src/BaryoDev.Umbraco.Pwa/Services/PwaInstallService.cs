@@ -110,7 +110,7 @@ internal static class PwaFunnel
 {
     /// <summary>
     /// A device that never fired beforeinstallprompt is not eligible and is not ineligible either:
-    /// it is outside the funnel. Those on iOS or an unknown platform are counted separately.
+    /// it is outside the funnel. Every such device is counted separately.
     /// </summary>
     public static PwaInstallFunnel Count(
         IEnumerable<(string? Platform, DateTime? EligibleAt, DateTime? ShownAt, string? Outcome, int? DismissCount)> devices)
@@ -120,15 +120,17 @@ internal static class PwaFunnel
         {
             if (d.EligibleAt is null)
             {
-                var platform = string.IsNullOrWhiteSpace(d.Platform) ? "other" : d.Platform.Trim().ToLowerInvariant();
-                if (platform is "ios" or "other") funnel.PlatformsWithoutPromptApi++;
+                funnel.DevicesWithoutPromptApi++;
                 continue;
             }
 
             funnel.Eligible++;
-            if (d.ShownAt is not null) funnel.Prompted++;
-            if (d.DismissCount > 0 || d.Outcome == "dismissed") funnel.Dismissed++;
-            if (d.Outcome == "accepted") funnel.Accepted++;
+            var dismissed = d.DismissCount > 0 || d.Outcome == "dismissed";
+            var accepted = d.Outcome == "accepted";
+            // Any trace of a prompt counts as prompted, so the later steps are always subsets of it.
+            if (d.ShownAt is not null || dismissed || accepted) funnel.Prompted++;
+            if (dismissed) funnel.Dismissed++;
+            if (accepted) funnel.Accepted++;
         }
 
         return funnel;
@@ -206,6 +208,11 @@ internal class PwaInstallService : IPwaInstallService
         var promptOutcome = funnel ? PromptOutcome(report.PromptOutcome) : null;
         var dismissCount = funnel ? DismissCount(report.DismissCount) : null;
 
+        // A funnel-only report is not a page load: it leaves launchCount, lastSeenAt, displayMode and
+        // platform alone. With the funnel off it has nothing to store.
+        var funnelOnly = report.FunnelOnly;
+        if (funnelOnly && !funnel) return;
+
         var displayMode = KnownDisplayModes.Contains(report.DisplayMode) ? report.DisplayMode : "browser";
         // A browser in F11 full screen also reports "fullscreen", so it only counts when the
         // manifest asks for it, as the client script does.
@@ -234,7 +241,7 @@ internal class PwaInstallService : IPwaInstallService
                 FirstSeenAt = now,
                 LastSeenAt = now,
                 InstalledAt = installed ? now : null,
-                LaunchCount = 1,
+                LaunchCount = funnelOnly ? 0 : 1,
                 ShellVersion = shellVersion,
                 ShellUpdatedAt = shellUpdatedAt,
                 PromptEligibleAt = promptEligibleAt,
@@ -242,8 +249,10 @@ internal class PwaInstallService : IPwaInstallService
                 PromptOutcome = promptOutcome,
                 DismissCount = dismissCount,
             },
-            "SET displayMode = @displayMode, platform = @platform, " +
-            "lastSeenAt = @now, launchCount = launchCount + 1, " +
+            (funnelOnly
+                ? "SET "
+                : "SET displayMode = @displayMode, platform = @platform, " +
+                  "lastSeenAt = @now, launchCount = launchCount + 1, ") +
             "shellVersion = COALESCE(@shellVersion, shellVersion), " +
             "shellUpdatedAt = CASE WHEN @shellVersion IS NULL THEN shellUpdatedAt " +
             "WHEN @shellUpdatedAt IS NULL AND shellVersion = @shellVersion THEN shellUpdatedAt " +
@@ -251,8 +260,12 @@ internal class PwaInstallService : IPwaInstallService
             "promptEligibleAt = CASE WHEN @promptEligibleAt IS NULL THEN promptEligibleAt " +
             "WHEN promptEligibleAt IS NULL OR @promptEligibleAt < promptEligibleAt THEN @promptEligibleAt " +
             "ELSE promptEligibleAt END, " +
-            "promptShownAt = COALESCE(@promptShownAt, promptShownAt), " +
-            "promptOutcome = COALESCE(@promptOutcome, promptOutcome), " +
+            "promptShownAt = CASE WHEN @promptShownAt IS NULL THEN promptShownAt " +
+            "WHEN promptShownAt IS NULL OR @promptShownAt > promptShownAt THEN @promptShownAt " +
+            "ELSE promptShownAt END, " +
+            "promptOutcome = CASE WHEN @promptOutcome IS NULL THEN promptOutcome " +
+            "WHEN promptOutcome = 'accepted' THEN promptOutcome " +
+            "ELSE @promptOutcome END, " +
             "dismissCount = CASE WHEN @dismissCount IS NULL THEN dismissCount " +
             "WHEN dismissCount IS NULL OR @dismissCount > dismissCount THEN @dismissCount " +
             "ELSE dismissCount END, " +

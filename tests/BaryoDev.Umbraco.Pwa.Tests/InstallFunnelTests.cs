@@ -77,7 +77,7 @@ public class InstallFunnelTests
     }
 
     [Fact]
-    public async Task The_earliest_eligible_time_is_kept_and_the_latest_shown_time_wins()
+    public async Task The_earliest_eligible_time_is_kept_and_the_later_shown_time_is_kept()
     {
         var id = $"funnel-times-{Guid.NewGuid():N}";
         var first = DateTime.UtcNow.AddDays(-3);
@@ -90,7 +90,7 @@ public class InstallFunnelTests
 
         var row = (await Find(id))!;
         Math.Abs((row.PromptEligibleAt!.Value.ToUniversalTime() - first).TotalSeconds).ShouldBeLessThan(2);
-        Math.Abs((row.PromptShownAt!.Value.ToUniversalTime() - first.AddHours(1)).TotalSeconds).ShouldBeLessThan(2);
+        Math.Abs((row.PromptShownAt!.Value.ToUniversalTime() - later).TotalSeconds).ShouldBeLessThan(2);
     }
 
     [Theory]
@@ -153,7 +153,7 @@ public class InstallFunnelTests
         var funnel = await Service(funnel: false).GetInstallFunnelAsync();
 
         funnel.Enabled.ShouldBeFalse();
-        (funnel.Eligible + funnel.Prompted + funnel.Dismissed + funnel.Accepted + funnel.PlatformsWithoutPromptApi).ShouldBe(0);
+        (funnel.Eligible + funnel.Prompted + funnel.Dismissed + funnel.Accepted + funnel.DevicesWithoutPromptApi).ShouldBe(0);
     }
 
     [Fact]
@@ -175,7 +175,7 @@ public class InstallFunnelTests
         (after.Prompted - before.Prompted).ShouldBe(2);
         (after.Dismissed - before.Dismissed).ShouldBe(1);
         (after.Accepted - before.Accepted).ShouldBe(1);
-        (after.PlatformsWithoutPromptApi - before.PlatformsWithoutPromptApi).ShouldBe(1);
+        (after.DevicesWithoutPromptApi - before.DevicesWithoutPromptApi).ShouldBe(1);
     }
 
     [Fact]
@@ -198,7 +198,63 @@ public class InstallFunnelTests
         funnel.Prompted.ShouldBe(2);
         funnel.Dismissed.ShouldBe(1);
         funnel.Accepted.ShouldBe(1);
-        funnel.PlatformsWithoutPromptApi.ShouldBe(3);
+        funnel.DevicesWithoutPromptApi.ShouldBe(4);
+    }
+
+    [Fact]
+    public void A_row_with_an_outcome_but_no_shown_time_still_counts_as_prompted()
+    {
+        var at = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var funnel = PwaFunnel.Count(
+        [
+            ("android", at, null, "accepted", null),
+            ("android", at, null, "dismissed", null),
+            ("android", at, null, null, 2),
+        ]);
+
+        funnel.Prompted.ShouldBe(3);
+        funnel.Dismissed.ShouldBe(2);
+        funnel.Accepted.ShouldBe(1);
+        funnel.Dismissed.ShouldBeLessThanOrEqualTo(funnel.Prompted);
+        funnel.Accepted.ShouldBeLessThanOrEqualTo(funnel.Prompted);
+    }
+
+    [Fact]
+    public async Task A_funnel_only_report_leaves_the_launch_count_alone()
+    {
+        var id = $"funnel-only-{Guid.NewGuid():N}";
+        var service = Service();
+
+        await service.ReportAsync(Report(id));
+        await service.ReportAsync(Report(id));
+        var before = (await Find(id))!;
+
+        var funnelOnly = Report(id, eligible: DateTime.UtcNow.AddMinutes(-2), outcome: "dismissed", dismissCount: 1);
+        funnelOnly.FunnelOnly = true;
+        await service.ReportAsync(funnelOnly);
+
+        var row = (await Find(id))!;
+        row.LaunchCount.ShouldBe(2);
+        row.LastSeenAt.ShouldBe(before.LastSeenAt);
+        row.PromptOutcome.ShouldBe("dismissed");
+        row.DismissCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task An_accepted_outcome_is_never_replaced_by_a_dismissal_but_a_dismissal_can_become_accepted()
+    {
+        var service = Service();
+
+        var a = $"funnel-ad-{Guid.NewGuid():N}";
+        await service.ReportAsync(Report(a, outcome: "accepted"));
+        await service.ReportAsync(Report(a, outcome: "dismissed"));
+        (await Find(a))!.PromptOutcome.ShouldBe("accepted");
+
+        var d = $"funnel-da-{Guid.NewGuid():N}";
+        await service.ReportAsync(Report(d, outcome: "dismissed"));
+        await service.ReportAsync(Report(d, outcome: "accepted"));
+        (await Find(d))!.PromptOutcome.ShouldBe("accepted");
     }
 
     [Fact]
@@ -217,7 +273,7 @@ public class InstallFunnelTests
     {
         var funnel = PwaFunnel.Count([]);
 
-        (funnel.Eligible + funnel.Prompted + funnel.Dismissed + funnel.Accepted + funnel.PlatformsWithoutPromptApi).ShouldBe(0);
+        (funnel.Eligible + funnel.Prompted + funnel.Dismissed + funnel.Accepted + funnel.DevicesWithoutPromptApi).ShouldBe(0);
     }
 
     [Fact]
@@ -234,7 +290,7 @@ public class InstallFunnelTests
 
         funnel.Eligible.ShouldBe(1);
         funnel.Dismissed.ShouldBe(1);
-        funnel.PlatformsWithoutPromptApi.ShouldBe(1);
+        funnel.DevicesWithoutPromptApi.ShouldBe(1);
     }
 
     [Fact]

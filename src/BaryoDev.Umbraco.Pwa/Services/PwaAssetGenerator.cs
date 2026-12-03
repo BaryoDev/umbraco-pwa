@@ -652,7 +652,7 @@ self.addEventListener("fetch", (event) => {
     }
   }
 
-  function report(forceInstalled) {
+  function report(forceInstalled, funnelOnly) {
     if (!TRACK) return;
     var id = deviceId();
     // No storage at all: there is no stable id to send, and a made-up one per page load would
@@ -684,6 +684,8 @@ self.addEventListener("fetch", (event) => {
       if (f.outcome) body.promptOutcome = f.outcome;
       if (typeof f.dismissCount === "number") body.dismissCount = f.dismissCount;
     }
+    // Not a page load: the server leaves the launch count and launch fields alone.
+    if (funnelOnly) body.funnelOnly = true;
     send(body);
     shellInfo(function (shell) {
       if (!shell) return;
@@ -713,13 +715,16 @@ self.addEventListener("fetch", (event) => {
     }
   }
 
-  // Keeps the funnel in localStorage and reports at once. eligibleAt is first-seen, shownAt is the
-  // latest. Only ever called with FUNNEL on.
+  // Keeps the funnel in localStorage and reports it only when the stored state changed. eligibleAt
+  // is first-seen, shownAt is the latest. Only ever called with FUNNEL on.
   function recordFunnel(change) {
     var f = storedFunnel();
+    var before = JSON.stringify(f);
     change(f);
-    try { localStorage.setItem(FUNNEL_KEY, JSON.stringify(f)); } catch (e) {}
-    report(false);
+    var after = JSON.stringify(f);
+    if (after === before) return;
+    try { localStorage.setItem(FUNNEL_KEY, after); } catch (e) {}
+    report(false, true);
   }
 
   if (FUNNEL) {

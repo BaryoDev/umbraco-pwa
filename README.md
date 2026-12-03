@@ -198,10 +198,10 @@ can show how many people were offered the install and said no:
 It is off by default. With it off the client script sends none of these and the server stores none,
 even if a client sends them. `TrackInstalls: false` still means nothing is recorded at all.
 
-**iOS limit.** Safari fires no `beforeinstallprompt` and has no install API, so eligible and
-prompted are unknowable there. The funnel is Chromium-only. Devices that never fired the event are
-left out of the denominator rather than counted as ineligible, and the dashboard shows how many
-iOS or unrecognised-platform devices were left out.
+**Browser limit.** Safari and Firefox fire no `beforeinstallprompt`, so eligible and prompted are
+unknowable there, and iOS has no install API at all. The funnel is Chromium-only. Devices that never
+fired the event are left out of the denominator rather than counted as ineligible, and the dashboard
+shows how many tracked devices on other browsers, including every iOS device, were left out.
 
 **`TrackInstalledOnly`.** That option stores nothing until a device installs, so a dismissal is
 never stored and cannot be counted. With both on, the funnel undercounts dismissals, and the

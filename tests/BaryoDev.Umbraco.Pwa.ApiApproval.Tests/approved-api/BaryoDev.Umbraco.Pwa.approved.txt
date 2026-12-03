@@ -77,11 +77,11 @@ namespace BaryoDev.Umbraco.Pwa.Models
     {
         public PwaInstallFunnel() { }
         public int Accepted { get; set; }
+        public int DevicesWithoutPromptApi { get; set; }
         public int Dismissed { get; set; }
         public int Eligible { get; set; }
         public bool Enabled { get; set; }
         public bool InstalledOnly { get; set; }
-        public int PlatformsWithoutPromptApi { get; set; }
         public int Prompted { get; set; }
     }
     public class PwaInstallModel
@@ -136,6 +136,7 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public string DeviceId { get; set; }
         public int? DismissCount { get; set; }
         public string DisplayMode { get; set; }
+        public bool FunnelOnly { get; set; }
         public bool Installed { get; set; }
         public string? Platform { get; set; }
         public System.DateTime? PromptEligibleAt { get; set; }
