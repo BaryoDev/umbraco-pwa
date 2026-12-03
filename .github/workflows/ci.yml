@@ -289,7 +289,8 @@ jobs:
 
       - name: Wait for /build-info
         run: |
-          for i in $(seq 1 90); do
+          deadline=$((SECONDS + 180))
+          while [ "$SECONDS" -lt "$deadline" ]; do
             code=$(curl -s --max-time 5 -o body.json -w '%{http_code}' http://localhost:5301/build-info || true)
             if [ "$code" = "200" ] && grep -q '"version"' body.json; then
               cat body.json; echo
