@@ -292,6 +292,109 @@ public class GeneratedAssetTests
     }
 
     [Fact]
+    public void The_manifest_omits_shortcuts_by_default()
+    {
+        using var doc = JsonDocument.Parse(Generator().Manifest());
+
+        doc.RootElement.TryGetProperty("shortcuts", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void The_manifest_carries_configured_shortcuts_with_optional_keys_only_when_set()
+    {
+        var manifest = Generator(o => o.Manifest.Shortcuts =
+        [
+            new PwaShortcut
+            {
+                Name = "Blog", ShortName = "News", Description = "Latest posts", Url = "/blog",
+                Icons = [new PwaIcon { Src = "/media/blog.png", Sizes = "96x96" }],
+            },
+            new PwaShortcut { Name = "Contact", Url = "/contact" },
+        ]).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        var list = doc.RootElement.GetProperty("shortcuts");
+
+        list.GetArrayLength().ShouldBe(2);
+        list[0].GetProperty("name").GetString().ShouldBe("Blog");
+        list[0].GetProperty("short_name").GetString().ShouldBe("News");
+        list[0].GetProperty("description").GetString().ShouldBe("Latest posts");
+        list[0].GetProperty("url").GetString().ShouldBe("/blog");
+        list[0].GetProperty("icons")[0].GetProperty("src").GetString().ShouldBe("/media/blog.png");
+        list[0].GetProperty("icons")[0].GetProperty("sizes").GetString().ShouldBe("96x96");
+        list[0].GetProperty("icons")[0].GetProperty("type").GetString().ShouldBe("image/png");
+        list[1].GetProperty("url").GetString().ShouldBe("/contact");
+        list[1].TryGetProperty("short_name", out _).ShouldBeFalse();
+        list[1].TryGetProperty("description", out _).ShouldBeFalse();
+        list[1].TryGetProperty("icons", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Shortcuts_without_a_name_or_url_are_left_out()
+    {
+        var manifest = Generator(o => o.Manifest.Shortcuts =
+        [
+            new PwaShortcut { Url = "/no-name" },
+            new PwaShortcut { Name = "No url" },
+            new PwaShortcut { Name = "  ", Url = "/blank" },
+            new PwaShortcut { Name = "Kept", Url = "/kept" },
+        ]).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        var list = doc.RootElement.GetProperty("shortcuts");
+
+        list.GetArrayLength().ShouldBe(1);
+        list[0].GetProperty("name").GetString().ShouldBe("Kept");
+    }
+
+    [Fact]
+    public void Shortcuts_with_a_non_http_scheme_are_left_out()
+    {
+        var manifest = Generator(o => o.Manifest.Shortcuts =
+        [
+            new PwaShortcut { Name = "Js", Url = "javascript:alert(1)" },
+            new PwaShortcut { Name = "Data", Url = "data:text/html,x" },
+            new PwaShortcut { Name = "Kept", Url = "/kept" },
+        ]).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        var list = doc.RootElement.GetProperty("shortcuts");
+
+        list.GetArrayLength().ShouldBe(1);
+        list[0].GetProperty("name").GetString().ShouldBe("Kept");
+    }
+
+    [Fact]
+    public void Shortcut_icons_with_a_blank_src_are_left_out_and_all_blank_means_no_icons()
+    {
+        var manifest = Generator(o => o.Manifest.Shortcuts =
+        [
+            new PwaShortcut
+            {
+                Name = "Mixed",
+                Url = "/mixed",
+                Icons = [new PwaIcon { Src = " ", Sizes = "96x96" }, new PwaIcon { Src = "/i.png", Sizes = "96x96" }],
+            },
+            new PwaShortcut { Name = "Blank", Url = "/blank", Icons = [new PwaIcon { Src = "", Sizes = "96x96" }] },
+        ]).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        var list = doc.RootElement.GetProperty("shortcuts");
+
+        list[0].GetProperty("icons").GetArrayLength().ShouldBe(1);
+        list[1].TryGetProperty("icons", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void The_manifest_omits_shortcuts_when_none_are_valid()
+    {
+        var manifest = Generator(o => o.Manifest.Shortcuts = [new PwaShortcut { Name = "No url" }]).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        doc.RootElement.TryGetProperty("shortcuts", out _).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task The_client_posts_to_the_route_the_package_actually_serves()
     {
         // This pairing is the one that breaks silently on a rename: the client keeps posting and

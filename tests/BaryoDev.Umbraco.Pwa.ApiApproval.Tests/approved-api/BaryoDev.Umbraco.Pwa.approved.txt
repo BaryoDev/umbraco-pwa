@@ -151,8 +151,10 @@ namespace BaryoDev.Umbraco.Pwa
         public System.Collections.Generic.List<BaryoDev.Umbraco.Pwa.PwaIcon> Icons { get; set; }
         public string? LaunchHandler { get; set; }
         public string? Name { get; set; }
+        public string? Scope { get; set; }
         public System.Collections.Generic.List<BaryoDev.Umbraco.Pwa.PwaScreenshot> Screenshots { get; set; }
         public string? ShortName { get; set; }
+        public System.Collections.Generic.List<BaryoDev.Umbraco.Pwa.PwaShortcut> Shortcuts { get; set; }
         public string StartUrl { get; set; }
         public string ThemeColor { get; set; }
     }
@@ -197,6 +199,15 @@ namespace BaryoDev.Umbraco.Pwa
         public string NavigationFallback { get; set; }
         public System.Collections.Generic.List<string> SkipPaths { get; set; }
         public string? Version { get; set; }
+    }
+    public class PwaShortcut
+    {
+        public PwaShortcut() { }
+        public string? Description { get; set; }
+        public System.Collections.Generic.List<BaryoDev.Umbraco.Pwa.PwaIcon> Icons { get; set; }
+        public string? Name { get; set; }
+        public string? ShortName { get; set; }
+        public string? Url { get; set; }
     }
     public class PwaUpdateNoticeOptions
     {
