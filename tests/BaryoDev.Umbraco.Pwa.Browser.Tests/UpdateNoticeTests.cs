@@ -35,7 +35,7 @@ public class UpdateNoticeTests
         await page.Locator(Notice).WaitForAsync(new() { Timeout = 5000 });
         (await page.Locator(Notice).GetAttributeAsync("role")).ShouldBe("status");
         (await page.Locator(Notice).InnerTextAsync()).ShouldContain("A new version is available.");
-        (await page.Locator($"{Notice} button").InnerTextAsync()).ShouldBe("Reload");
+        (await page.Locator($"{Notice} button:not([aria-label='Dismiss'])").InnerTextAsync()).ShouldBe("Reload");
         (await page.Locator(Notice).CountAsync()).ShouldBe(1);
     }
 
@@ -52,7 +52,7 @@ public class UpdateNoticeTests
         (await page.EvaluateAsync<bool>("() => window.bdStillHere === true")).ShouldBeTrue();
 
         await page.RunAndWaitForNavigationAsync(
-            () => page.Locator($"{Notice} button").ClickAsync(),
+            () => page.Locator($"{Notice} button:not([aria-label='Dismiss'])").ClickAsync(),
             new() { Timeout = 10000 });
 
         (await page.EvaluateAsync<bool>("() => window.bdStillHere === true")).ShouldBeFalse();

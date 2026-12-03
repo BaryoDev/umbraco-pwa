@@ -603,7 +603,7 @@ public class InstallPromptTests
         var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
 
         source.ShouldContain("var UPDATE_NOTICE = false;");
-        source.ShouldContain("var UPDATE_TEXT = \"Neue Version \\\"bereit\\\"\";");
+        source.ShouldContain("var UPDATE_TEXT = \"Neue Version \\u0022bereit\\u0022\";");
         source.ShouldContain("var UPDATE_BUTTON = \"Neu laden\";");
     }
 
