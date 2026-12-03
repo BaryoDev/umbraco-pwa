@@ -36,6 +36,18 @@ public class PwaInstallModel
     public int LaunchCount { get; set; }
 }
 
+/// <summary>One page of tracked browsers, most recently seen first.</summary>
+public class PwaInstallPage
+{
+    public List<PwaInstallModel> Items { get; set; } = new();
+
+    /// <summary>Rows matching the filter across all pages.</summary>
+    public int Total { get; set; }
+
+    public int Skip { get; set; }
+    public int Take { get; set; }
+}
+
 /// <summary>Headline numbers for the dashboard, so it does not have to total the rows itself.</summary>
 public class PwaInstallSummary
 {

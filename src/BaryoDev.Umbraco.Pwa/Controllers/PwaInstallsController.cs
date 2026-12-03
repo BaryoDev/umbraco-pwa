@@ -56,4 +56,20 @@ public class PwaInstallsController : ManagementApiControllerBase
         [FromQuery] bool installedOnly = false,
         CancellationToken cancellationToken = default)
         => Ok(await _installs.GetAllAsync(installedOnly, cancellationToken));
+
+    /// <summary>Paged form of <c>installs</c>. Take is clamped to 1..500; a negative skip is a 400.</summary>
+    [HttpGet("installs/page")]
+    [MapToApiVersion("1.0")]
+    [ProducesResponseType(typeof(PwaInstallPage), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> InstallsPage(
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 50,
+        [FromQuery] bool installedOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (skip < 0) return BadRequest("skip must not be negative.");
+        take = Math.Clamp(take, 1, 500);
+        return Ok(await _installs.GetPageAsync(skip, take, installedOnly, cancellationToken));
+    }
 }

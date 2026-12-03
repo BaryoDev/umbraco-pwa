@@ -14,6 +14,9 @@ public interface IPwaInstallService
     /// <summary>Tracked browsers, most recently seen first.</summary>
     Task<IReadOnlyList<PwaInstallModel>> GetAllAsync(bool installedOnly, CancellationToken ct = default);
 
+    /// <summary>One page of tracked browsers in the same order as <see cref="GetAllAsync"/>, with the total row count.</summary>
+    Task<PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, CancellationToken ct = default);
+
     Task<PwaInstallSummary> GetSummaryAsync(CancellationToken ct = default);
 }
 
@@ -106,6 +109,37 @@ internal class PwaInstallService : IPwaInstallService
             .ToList();
 
         return Task.FromResult(rows);
+    }
+
+    public Task<PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, CancellationToken ct = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(skip);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(take);
+
+        using var scope = _scopeProvider.CreateScope(autoComplete: true);
+
+        var sql = scope.SqlContext.Sql().Select<PwaInstallDto>().From<PwaInstallDto>();
+        var count = scope.SqlContext.Sql().SelectCount().From<PwaInstallDto>();
+        if (installedOnly)
+        {
+            sql = sql.Where<PwaInstallDto>(x => x.Installed);
+            count = count.Where<PwaInstallDto>(x => x.Installed);
+        }
+
+        // DeviceId breaks ties so rows sharing a lastSeenAt cannot swap between pages.
+        sql = sql.OrderBy<PwaInstallDto>(x => x.LastSeenAt).Append("DESC")
+            .OrderBy<PwaInstallDto>(x => x.DeviceId);
+
+        var db = scope.Database;
+        var items = db.SkipTake<PwaInstallDto>(skip, take, sql).Select(Map).ToList();
+
+        return Task.FromResult(new PwaInstallPage
+        {
+            Items = items,
+            Total = db.ExecuteScalar<int>(count),
+            Skip = skip,
+            Take = take,
+        });
     }
 
     public Task<PwaInstallSummary> GetSummaryAsync(CancellationToken ct = default)
