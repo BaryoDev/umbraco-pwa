@@ -571,6 +571,100 @@ public class InstallPromptTests
     }
 
     [Fact]
+    public async Task The_update_notice_is_off_by_default()
+    {
+        var source = await Client();
+
+        source.ShouldContain("var UPDATE_NOTICE = false;");
+    }
+
+    [Fact]
+    public void Enabling_the_update_notice_with_default_texts_puts_it_on()
+    {
+        var options = new PwaOptions();
+        options.UpdateNotice.Enabled = true;
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var UPDATE_NOTICE = true;");
+        source.ShouldContain("var UPDATE_TEXT = \"A new version is available.\";");
+        source.ShouldContain("var UPDATE_BUTTON = \"Reload\";");
+        source.ShouldContain("var UPDATE_DISMISS = \"Dismiss\";");
+    }
+
+    [Fact]
+    public void The_update_notice_options_reach_the_script_and_text_is_encoded()
+    {
+        var options = new PwaOptions();
+        options.UpdateNotice.Enabled = false;
+        options.UpdateNotice.Message = "Neue Version \"bereit\"";
+        options.UpdateNotice.ButtonText = "Neu laden";
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var UPDATE_NOTICE = false;");
+        source.ShouldContain("var UPDATE_TEXT = \"Neue Version \\u0022bereit\\u0022\";");
+        source.ShouldContain("var UPDATE_BUTTON = \"Neu laden\";");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void A_blank_update_notice_button_text_falls_back_to_the_default(string blank)
+    {
+        var options = new PwaOptions();
+        options.UpdateNotice.ButtonText = blank;
+        options.UpdateNotice.DismissText = blank;
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var UPDATE_BUTTON = \"Reload\";");
+        source.ShouldContain("var UPDATE_DISMISS = \"Dismiss\";");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void A_blank_update_notice_message_falls_back_to_the_default(string blank)
+    {
+        var options = new PwaOptions();
+        options.UpdateNotice.Message = blank;
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var UPDATE_TEXT = \"A new version is available.\";");
+    }
+
+    [Theory]
+    [InlineData("#ffffff", "#000")]
+    [InlineData("#fff", "#000")]
+    [InlineData("#1e3a8a", "#fff")]
+    [InlineData("#000", "#fff")]
+    [InlineData("rebeccapurple", "#fff")]
+    [InlineData("#12", "#fff")]
+    public void The_banner_button_text_contrasts_with_the_accent(string accent, string expected)
+    {
+        var options = new PwaOptions();
+        options.InstallPrompt.AccentColor = accent;
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var ACCENT_TEXT = \"" + expected + "\";");
+        source.ShouldContain("\"color:\" + ACCENT_TEXT");
+        source.ShouldNotContain("\"color:#fff\"");
+    }
+
+    [Fact]
+    public void Suppression_compares_site_relative_paths_under_a_path_base()
+    {
+        var source = new PwaAssetGenerator(new FixedOptions(new PwaOptions())).Client("/app");
+
+        source.ShouldContain("var BASE = \"/app\";");
+        source.ShouldContain("var base = normalisePath(BASE);");
+        source.ShouldContain("path.slice(base.length)");
+    }
+
+    [Fact]
     public async Task The_prompt_never_shows_to_someone_who_already_installed()
     {
         var source = await Client();

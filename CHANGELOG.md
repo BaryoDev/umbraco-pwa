@@ -12,12 +12,20 @@ each covers and which test gates it.
 
 ## [Unreleased]
 
+### Added
+
+- An optional notice tells visitors that a new version of the site is ready, with Reload and Dismiss buttons. It is off by default: set `UpdateNotice:Enabled` to `true` to turn it on, and set `Message`, `ButtonText` and `DismissText` if the site is not in English. It never reloads the page on its own ([#11](https://github.com/BaryoDev/umbraco-pwa/issues/11))
+- `IPwaInstallService.GetPageAsync` and `GET /umbraco/management/api/v1/baryodev/pwa/installs/page?skip=&take=&installedOnly=` return one page of tracked devices plus the total. `take` defaults to 50 and is clamped to 1 to 500. The interface member has a default body, so your own implementations of `IPwaInstallService` keep compiling. The dashboard still loads the full list; its page control is a follow-up ([#35](https://github.com/BaryoDev/umbraco-pwa/issues/35))
+
 ### Changed
 
+- `GetAllAsync` breaks ties on `lastSeenAt` by device id, so it returns rows in the same order as the new page read ([#35](https://github.com/BaryoDev/umbraco-pwa/issues/35))
 - Added a `packages.lock.json` for the package project, and CI and the release workflow restore with `--locked-mode`. The package reference ranges are unchanged, so supported Umbraco versions stay 16, 17 and 18.
 
 ### Fixed
 
+- The install prompt's button text was white on the default white theme colour, so it could not be read. The install prompt and the new update notice now pick black or white button text by contrast with `AccentColor` (or `ThemeColor`) ([#11](https://github.com/BaryoDev/umbraco-pwa/issues/11))
+- On a site mounted under a path base, the install prompt still showed on `HideOnPaths` such as the backoffice. The check now compares paths relative to the site ([#11](https://github.com/BaryoDev/umbraco-pwa/issues/11))
 - A browser in full screen (F11) is no longer stored as an install. The server counts `fullscreen` as installed only when `Manifest.Display` is `fullscreen`, as the client script already did ([#196](https://github.com/BaryoDev/umbraco-pwa/issues/196)). Rows stored before this fix are not changed, so a device that reported `fullscreen` while the manifest display was not `fullscreen` may still show as installed. Rows in the `BaryoDevPwaInstall` table where `displayMode` = 'fullscreen' and `installed` = 1 are candidates, not a certain list: `displayMode` holds only the latest report, so a real install that later reported `fullscreen` matches too. Check them before changing anything (`installedAt` shows when the flag was set)
 
 ### Security
