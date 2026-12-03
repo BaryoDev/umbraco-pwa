@@ -18,7 +18,7 @@ each covers and which test gates it.
 
 ### Fixed
 
-- A browser in full screen (F11) is no longer stored as an install. The server counts `fullscreen` as installed only when `Manifest.Display` is `fullscreen`, as the client script already did ([#196](https://github.com/BaryoDev/umbraco-pwa/issues/196)). Rows stored before this fix are not changed, so a device that reported `fullscreen` while the manifest display was not `fullscreen` may still show as installed; to find them, query the `BaryoDevPwaInstall` table for rows where `displayMode` = 'fullscreen' and `installed` = 1 (`installedAt` shows when the flag was set)
+- A browser in full screen (F11) is no longer stored as an install. The server counts `fullscreen` as installed only when `Manifest.Display` is `fullscreen`, as the client script already did ([#196](https://github.com/BaryoDev/umbraco-pwa/issues/196)). Rows stored before this fix are not changed, so a device that reported `fullscreen` while the manifest display was not `fullscreen` may still show as installed. Rows in the `BaryoDevPwaInstall` table where `displayMode` = 'fullscreen' and `installed` = 1 are candidates, not a certain list: `displayMode` holds only the latest report, so a real install that later reported `fullscreen` matches too. Check them before changing anything (`installedAt` shows when the flag was set)
 
 ### Security
 
