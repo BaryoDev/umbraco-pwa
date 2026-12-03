@@ -71,4 +71,25 @@ internal class PwaInstallDto
     [Column("shellUpdatedAt")]
     [NullSetting(NullSetting = NullSettings.Null)]
     public DateTime? ShellUpdatedAt { get; set; }
+
+    /// <summary>When beforeinstallprompt first fired on the browser, UTC. Earliest value wins.</summary>
+    [Column("promptEligibleAt")]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public DateTime? PromptEligibleAt { get; set; }
+
+    /// <summary>When the page last called prompt(), UTC.</summary>
+    [Column("promptShownAt")]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public DateTime? PromptShownAt { get; set; }
+
+    /// <summary>accepted | dismissed, from the last userChoice.</summary>
+    [Column("promptOutcome")]
+    [Length(16)]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public string? PromptOutcome { get; set; }
+
+    /// <summary>Dismissals of the install dialogue. Never decreases.</summary>
+    [Column("dismissCount")]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public int? DismissCount { get; set; }
 }

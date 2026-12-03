@@ -22,6 +22,8 @@ class BaryoDevPwaDashboard extends Base {
   #weeklyFailed = false;
   #shells = [];
   #shellsFailed = false;
+  #funnel = null;
+  #funnelFailed = false;
   #state = "loading"; // loading | ready | error
   #error = "";
   #installedOnly = false;
@@ -44,14 +46,17 @@ class BaryoDevPwaDashboard extends Base {
     this.#render();
 
     try {
-      const [summary, readiness, page, weekly, shells] = await Promise.all([
+      const [summary, readiness, page, weekly, shells, funnel] = await Promise.all([
         this.#get(`${API}/summary`),
         this.#get(`${API}/readiness`),
         this.#fetchPage(this.#skip),
         this.#get(`${API}/installs/weekly?weeks=12`).catch(() => null),
         this.#get(`${API}/installs/shells`).catch(() => null),
+        this.#get(`${API}/installs/funnel`).catch(() => null),
       ]);
       if (request !== this.#pageRequest) return;
+      this.#funnelFailed = !funnel || typeof funnel !== "object" || Array.isArray(funnel);
+      this.#funnel = this.#funnelFailed ? null : funnel;
       this.#shellsFailed = !Array.isArray(shells);
       this.#shells = this.#shellsFailed ? [] : shells;
       this.#weeklyFailed = !Array.isArray(weekly);
@@ -228,6 +233,20 @@ class BaryoDevPwaDashboard extends Base {
           color: var(--uui-color-text-alt, #68676b);
         }
         .pwa-shells p { margin: 2px 0; }
+        .pwa-funnel h3 {
+          margin: 0 0 8px; font-size: 12px; font-weight: 700;
+          letter-spacing: .06em; text-transform: uppercase;
+          color: var(--uui-color-text-alt, #68676b);
+        }
+        .pwa-funnel p { margin: 2px 0; }
+        .pwa-funnel-body { display: flex; gap: var(--uui-size-space-6, 24px); flex-wrap: wrap; }
+        .pwa-funnel-rows { flex: 1 1 320px; display: grid; gap: 6px; }
+        .pwa-funnel-notes { flex: 1 1 260px; }
+        .pwa-funnel-row { display: grid; grid-template-columns: 80px 1fr 150px; gap: 8px; align-items: center; font-size: 14px; }
+        .pwa-funnel-track { background: var(--uui-color-divider, #f3f3f5); height: 16px; border-radius: 2px; }
+        .pwa-funnel-bar { height: 100%; border-radius: 2px; background: var(--uui-color-interactive, #3544b1); }
+        .pwa-funnel-bar.accepted { background: var(--uui-color-positive, #2b8e57); }
+        .pwa-funnel-bar.dismissed { background: var(--uui-color-danger, #d42054); }
         .pwa-empty { padding: 32px 0; color: var(--uui-color-text-alt, #68676b); max-width: 60ch; }
       </style>
 
@@ -237,6 +256,7 @@ class BaryoDevPwaDashboard extends Base {
     `;
 
     this.#fillShells();
+    this.#fillFunnel();
 
     const toggle = this.querySelector("#installed-only");
     if (toggle) toggle.addEventListener("change", this.#onToggleInstalled);
@@ -289,6 +309,8 @@ class BaryoDevPwaDashboard extends Base {
 
       <div class="pwa-shells"></div>
 
+      <div class="pwa-funnel"></div>
+
       ${this.#readinessPanel()}
 
       ${this.#chart()}
@@ -340,6 +362,90 @@ class BaryoDevPwaDashboard extends Base {
         "pwa-shell",
       );
     }
+  }
+
+  // The install funnel as four bars with the conversion from each step to the next. Built with
+  // textContent only. A failed call leaves a note and nothing else; an off switch leaves one line.
+  #fillFunnel() {
+    const box = this.querySelector(".pwa-funnel");
+    if (!box || this.#state !== "ready") return;
+
+    const el = (tag, text, cls) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    };
+
+    box.appendChild(el("h3", "Install funnel"));
+
+    if (this.#funnelFailed) {
+      box.classList.add("pwa-funnel-unavailable");
+      box.appendChild(el("p", "The install funnel is unavailable.", "pwa-detail"));
+      return;
+    }
+
+    const f = this.#funnel;
+    if (!f.enabled) {
+      box.classList.add("pwa-funnel-off");
+      box.appendChild(
+        el(
+          "p",
+          "The install funnel is off. Set BaryoDev:Pwa:TrackInstallFunnel to true in appsettings to record it.",
+          "pwa-detail",
+        ),
+      );
+      return;
+    }
+
+    const n = (v) => Math.max(0, Number(v) || 0);
+    const steps = [
+      ["Eligible", n(f.eligible), ""],
+      ["Prompted", n(f.prompted), ""],
+      ["Dismissed", n(f.dismissed), "dismissed"],
+      ["Accepted", n(f.accepted), "accepted"],
+    ];
+    const max = Math.max(1, ...steps.map((s) => s[1]));
+    const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : "n/a");
+
+    const body = el("div", null, "pwa-funnel-body");
+    const rows = el("div", null, "pwa-funnel-rows");
+    steps.forEach(([label, count, cls], i) => {
+      const row = el("div", null, "pwa-funnel-row");
+      row.appendChild(el("span", label));
+      const track = el("div", null, "pwa-funnel-track");
+      const bar = el("div", null, `pwa-funnel-bar ${cls}`.trim());
+      bar.style.width = `${(count / max) * 100}%`;
+      track.appendChild(bar);
+      row.appendChild(track);
+      // Dismissed and accepted are both outcomes of a prompt, so both are measured against prompted.
+      const from = i === 3 ? steps[1] : steps[i - 1];
+      const text = i === 0 ? count.toLocaleString() : `${count.toLocaleString()} (${pct(count, from[1])} of ${from[0].toLowerCase()})`;
+      row.appendChild(el("span", text, "pwa-funnel-count"));
+      rows.appendChild(row);
+    });
+    body.appendChild(rows);
+
+    const notes = el("div", null, "pwa-funnel-notes");
+    const left = n(f.platformsWithoutPromptApi);
+    notes.appendChild(
+      el(
+        "p",
+        `The funnel is Chromium-only. iOS devices have no install prompt to measure, so they are left out of the denominator: ${left.toLocaleString()} ${left === 1 ? "device is" : "devices are"} left out.`,
+        "pwa-detail pwa-funnel-ios",
+      ),
+    );
+    if (f.installedOnly) {
+      notes.appendChild(
+        el(
+          "p",
+          "TrackInstalledOnly is on, so devices are not stored before they install. Dismissals cannot be counted and this funnel will undercount them.",
+          "pwa-detail pwa-funnel-installed-only",
+        ),
+      );
+    }
+    body.appendChild(notes);
+    box.appendChild(body);
   }
 
   // Browsers enforce installability silently. A site can look completely fine and simply never

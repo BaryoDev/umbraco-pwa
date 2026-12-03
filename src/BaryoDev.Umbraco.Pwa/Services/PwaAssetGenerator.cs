@@ -484,6 +484,7 @@ self.addEventListener("fetch", (event) => {
     {
         var o = _options.CurrentValue;
         var track = o.TrackInstalls ? "true" : "false";
+        var funnelOn = o.TrackInstalls && o.TrackInstallFunnel ? "true" : "false";
 
         // Normalised rather than trusted: a trailing slash here would produce "//sw.js", which
         // browsers read as a protocol-relative URL to a host named "sw.js".
@@ -529,6 +530,8 @@ self.addEventListener("fetch", (event) => {
 
   var KEY = "bd_pwa_device";
   var TRACK = {{track}};
+  var FUNNEL = {{funnelOn}};
+  var FUNNEL_KEY = "bd_pwa_funnel";
   var BASE = {{basePath}};
   var MANIFEST_DISPLAY = {{manifestDisplay}};
 
@@ -674,6 +677,13 @@ self.addEventListener("fetch", (event) => {
       body.shellVersion = stored.shellVersion;
       if (typeof stored.shellUpdatedAt === "string") body.shellUpdatedAt = stored.shellUpdatedAt;
     }
+    if (FUNNEL) {
+      var f = storedFunnel();
+      if (f.eligibleAt) body.promptEligibleAt = f.eligibleAt;
+      if (f.shownAt) body.promptShownAt = f.shownAt;
+      if (f.outcome) body.promptOutcome = f.outcome;
+      if (typeof f.dismissCount === "number") body.dismissCount = f.dismissCount;
+    }
     send(body);
     shellInfo(function (shell) {
       if (!shell) return;
@@ -692,6 +702,30 @@ self.addEventListener("fetch", (event) => {
     } catch (e) {
       return null;
     }
+  }
+
+  function storedFunnel() {
+    try {
+      var rec = JSON.parse(localStorage.getItem(FUNNEL_KEY) || "null");
+      return rec && typeof rec === "object" ? rec : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  // Keeps the funnel in localStorage and reports at once. eligibleAt is first-seen, shownAt is the
+  // latest. Only ever called with FUNNEL on.
+  function recordFunnel(change) {
+    var f = storedFunnel();
+    change(f);
+    try { localStorage.setItem(FUNNEL_KEY, JSON.stringify(f)); } catch (e) {}
+    report(false);
+  }
+
+  if (FUNNEL) {
+    window.addEventListener("beforeinstallprompt", function () {
+      recordFunnel(function (f) { if (!f.eligibleAt) f.eligibleAt = new Date().toISOString(); });
+    });
   }
 
   function send(body) {
@@ -856,8 +890,24 @@ self.addEventListener("fetch", (event) => {
       ].join(";");
       install.addEventListener("click", function () {
         if (!deferred) return;
-        deferred.prompt();
-        deferred.userChoice.then(function () { deferred = null; dismiss(); });
+        var ev = deferred;
+        ev.prompt();
+        if (FUNNEL) {
+          recordFunnel(function (f) { f.shownAt = new Date().toISOString(); });
+        }
+        ev.userChoice.then(function (choice) {
+          if (FUNNEL && choice) {
+            var outcome = choice.outcome === "accepted" ? "accepted" : choice.outcome === "dismissed" ? "dismissed" : null;
+            if (outcome) {
+              recordFunnel(function (f) {
+                f.outcome = outcome;
+                if (outcome === "dismissed") f.dismissCount = (typeof f.dismissCount === "number" ? f.dismissCount : 0) + 1;
+              });
+            }
+          }
+          deferred = null;
+          dismiss();
+        });
       });
       wrap.appendChild(install);
     }

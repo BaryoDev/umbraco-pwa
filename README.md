@@ -98,6 +98,7 @@ use the folder of the start url.
 | --- | --- | --- |
 | `TrackInstalls` | `true` | Off leaves the app behaviour and collects nothing |
 | `TrackInstalledOnly` | `false` | On stores nothing until someone actually installs |
+| `TrackInstallFunnel` | `false` | On also records the install funnel (see below). Off sends and stores none of it |
 | `RetentionDays` | `0` | Zero keeps rows forever. Recommended: `400`, which deletes rows not seen for 400 days |
 | `ServeAssets` | `true` | Off if the site already ships its own `sw.js` |
 | `ServiceWorker.Version` | assembly version | Change per deploy to purge stale cached assets |
@@ -184,6 +185,28 @@ dashboard. The version is a short hash the package generates from the worker's o
 changes whenever the worker does and is never something you set or have to remember. A page with no
 controlling worker sends neither field, and nothing is sent or stored when `TrackInstalls` is off.
 
+### Install funnel (opt-in)
+
+With `TrackInstallFunnel` set to `true` the same row also holds four more fields, so the dashboard
+can show how many people were offered the install and said no:
+
+- `promptEligibleAt`: when the browser first fired `beforeinstallprompt`
+- `promptShownAt`: when the page last called `prompt()`
+- `promptOutcome`: `accepted` or `dismissed`, from the last `userChoice`
+- `dismissCount`: how many times that device dismissed the dialogue. It never goes down
+
+It is off by default. With it off the client script sends none of these and the server stores none,
+even if a client sends them. `TrackInstalls: false` still means nothing is recorded at all.
+
+**iOS limit.** Safari fires no `beforeinstallprompt` and has no install API, so eligible and
+prompted are unknowable there. The funnel is Chromium-only. Devices that never fired the event are
+left out of the denominator rather than counted as ineligible, and the dashboard shows how many
+iOS or unrecognised-platform devices were left out.
+
+**`TrackInstalledOnly`.** That option stores nothing until a device installs, so a dismissal is
+never stored and cannot be counted. With both on, the funnel undercounts dismissals, and the
+dashboard says so.
+
 **No IP address, no user agent string, no visitor identity.** The table answers "how many people
 installed this, on what" without becoming a record of who visited.
 
@@ -195,6 +218,7 @@ installed this, on what" without becoming a record of who visited.
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/summary` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/shells` | Settings section |
+| `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/funnel` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/readiness` | Settings section |
 | `GET` | `/manifest.webmanifest`, `/sw.js`, `/baryodev-pwa.js` | anonymous |
 

@@ -24,6 +24,18 @@ public class PwaReportRequest
 
     /// <summary>When that worker activated on this browser, UTC, when known.</summary>
     public DateTime? ShellUpdatedAt { get; set; }
+
+    /// <summary>When the browser first fired beforeinstallprompt, UTC. Only read with TrackInstallFunnel on.</summary>
+    public DateTime? PromptEligibleAt { get; set; }
+
+    /// <summary>When the page last called prompt(), UTC.</summary>
+    public DateTime? PromptShownAt { get; set; }
+
+    /// <summary>accepted | dismissed. Anything else is dropped.</summary>
+    public string? PromptOutcome { get; set; }
+
+    /// <summary>How many times the visitor dismissed the browser's install dialogue.</summary>
+    public int? DismissCount { get; set; }
 }
 
 /// <summary>How many installed devices run one service worker version.</summary>
@@ -61,6 +73,11 @@ public class PwaInstallModel
 
     /// <summary>When that worker activated on this browser, UTC, if reported.</summary>
     public DateTime? ShellUpdatedAt { get; set; }
+
+    public DateTime? PromptEligibleAt { get; set; }
+    public DateTime? PromptShownAt { get; set; }
+    public string? PromptOutcome { get; set; }
+    public int? DismissCount { get; set; }
 }
 
 /// <summary>One page of tracked browsers, most recently seen first.</summary>
@@ -99,6 +116,38 @@ public class PwaInstallWeek
 
     /// <summary>Browsers whose install was first recorded during the week.</summary>
     public int Count { get; set; }
+}
+
+/// <summary>
+/// Install funnel totals: devices that could install, were shown the prompt, dismissed it, accepted it.
+/// </summary>
+/// <remarks>
+/// Chromium only. Safari has no beforeinstallprompt, so iOS devices never become eligible and are
+/// left out of every step, including the denominator. <see cref="PlatformsWithoutPromptApi"/> counts
+/// them so the gap is visible rather than silent.
+/// </remarks>
+public class PwaInstallFunnel
+{
+    /// <summary>False when TrackInstallFunnel (or TrackInstalls) is off.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>True when TrackInstalledOnly is on, so dismissals are never stored and cannot be counted.</summary>
+    public bool InstalledOnly { get; set; }
+
+    /// <summary>Devices whose browser fired beforeinstallprompt.</summary>
+    public int Eligible { get; set; }
+
+    /// <summary>Devices where the page called prompt().</summary>
+    public int Prompted { get; set; }
+
+    /// <summary>Devices that dismissed the dialogue at least once.</summary>
+    public int Dismissed { get; set; }
+
+    /// <summary>Devices whose last outcome was accepted.</summary>
+    public int Accepted { get; set; }
+
+    /// <summary>Devices on iOS or an unrecognised platform that never fired beforeinstallprompt.</summary>
+    public int PlatformsWithoutPromptApi { get; set; }
 }
 
 /// <summary>

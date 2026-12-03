@@ -21,6 +21,10 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
     {
         public PwaInstallsController(BaryoDev.Umbraco.Pwa.Services.IPwaInstallService installs, BaryoDev.Umbraco.Pwa.Services.IPwaReadinessService readiness) { }
         [Asp.Versioning.MapToApiVersion("1.0")]
+        [Microsoft.AspNetCore.Mvc.HttpGet("installs/funnel")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaInstallFunnel), 200)]
+        public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Funnel(System.Threading.CancellationToken cancellationToken) { }
+        [Asp.Versioning.MapToApiVersion("1.0")]
         [Microsoft.AspNetCore.Mvc.HttpGet("installs")]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(System.Collections.Generic.IEnumerable<BaryoDev.Umbraco.Pwa.Models.PwaInstallModel>), 200)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Installs([Microsoft.AspNetCore.Mvc.FromQuery] bool installedOnly = false, System.Threading.CancellationToken cancellationToken = default) { }
@@ -69,10 +73,22 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public string Name { get; set; }
         public bool Passed { get; set; }
     }
+    public class PwaInstallFunnel
+    {
+        public PwaInstallFunnel() { }
+        public int Accepted { get; set; }
+        public int Dismissed { get; set; }
+        public int Eligible { get; set; }
+        public bool Enabled { get; set; }
+        public bool InstalledOnly { get; set; }
+        public int PlatformsWithoutPromptApi { get; set; }
+        public int Prompted { get; set; }
+    }
     public class PwaInstallModel
     {
         public PwaInstallModel() { }
         public string DeviceId { get; set; }
+        public int? DismissCount { get; set; }
         public string DisplayMode { get; set; }
         public System.DateTime FirstSeenAt { get; set; }
         public bool Installed { get; set; }
@@ -80,6 +96,9 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public System.DateTime LastSeenAt { get; set; }
         public int LaunchCount { get; set; }
         public string? Platform { get; set; }
+        public System.DateTime? PromptEligibleAt { get; set; }
+        public string? PromptOutcome { get; set; }
+        public System.DateTime? PromptShownAt { get; set; }
         public System.DateTime? ShellUpdatedAt { get; set; }
         public string? ShellVersion { get; set; }
     }
@@ -115,9 +134,13 @@ namespace BaryoDev.Umbraco.Pwa.Models
     {
         public PwaReportRequest() { }
         public string DeviceId { get; set; }
+        public int? DismissCount { get; set; }
         public string DisplayMode { get; set; }
         public bool Installed { get; set; }
         public string? Platform { get; set; }
+        public System.DateTime? PromptEligibleAt { get; set; }
+        public string? PromptOutcome { get; set; }
+        public System.DateTime? PromptShownAt { get; set; }
         public System.DateTime? ShellUpdatedAt { get; set; }
         public string? ShellVersion { get; set; }
     }
@@ -193,6 +216,7 @@ namespace BaryoDev.Umbraco.Pwa
         public int RetentionDays { get; set; }
         public bool ServeAssets { get; set; }
         public BaryoDev.Umbraco.Pwa.PwaServiceWorkerOptions ServiceWorker { get; set; }
+        public bool TrackInstallFunnel { get; set; }
         public bool TrackInstalledOnly { get; set; }
         public bool TrackInstalls { get; set; }
         public BaryoDev.Umbraco.Pwa.PwaUpdateNoticeOptions UpdateNotice { get; set; }
@@ -247,6 +271,7 @@ namespace BaryoDev.Umbraco.Pwa.Services
     public interface IPwaInstallService
     {
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaInstallModel>> GetAllAsync(bool installedOnly, System.Threading.CancellationToken ct = default);
+        System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallFunnel> GetInstallFunnelAsync(System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaShellShare>> GetShellSpreadAsync(System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallSummary> GetSummaryAsync(System.Threading.CancellationToken ct = default);
