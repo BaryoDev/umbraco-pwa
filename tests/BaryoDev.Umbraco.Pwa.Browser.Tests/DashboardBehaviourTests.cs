@@ -134,6 +134,43 @@ public class DashboardBehaviourTests
     }
 
     [Fact]
+    public async Task A_failed_weekly_call_leaves_the_table_and_summary_and_marks_the_chart_unavailable()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            WeeklyStatus = 500,
+            Summary = new
+            {
+                installed = 1,
+                totalDevices = 1,
+                activeLast30Days = 1,
+                byPlatform = new { },
+            },
+            Rows = new object[]
+            {
+                new
+                {
+                    deviceId = "device-123456",
+                    platform = "android",
+                    installed = true,
+                    displayMode = "standalone",
+                    launchCount = 3,
+                    installedAt = "2026-08-26T10:00:00Z",
+                    lastSeenAt = "2026-08-26T11:00:00Z",
+                },
+            },
+        });
+
+        var unavailable = page.Locator("baryodev-pwa-dashboard .pwa-chart-unavailable");
+        await unavailable.WaitForAsync();
+
+        (await unavailable.InnerTextAsync()).ShouldContain("Weekly installs are unavailable.");
+        (await page.Locator("baryodev-pwa-dashboard tbody tr").CountAsync()).ShouldBe(1);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-stats").CountAsync()).ShouldBe(1);
+        (await page.Locator("#retry").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
     public async Task Api_error_shows_the_error_state()
     {
         var page = await OpenDashboard(new DashboardResponses { Status = 500 });
@@ -301,7 +338,7 @@ public class DashboardBehaviourTests
 
         await route.FulfillAsync(new()
         {
-            Status = responses.Status,
+            Status = url.Contains("/installs/weekly") && responses.WeeklyStatus is int ws ? ws : responses.Status,
             ContentType = "application/json",
             Body = JsonSerializer.Serialize(body, JsonOptions),
         });
@@ -310,6 +347,7 @@ public class DashboardBehaviourTests
     private sealed class DashboardResponses
     {
         public int Status { get; init; } = 200;
+        public int? WeeklyStatus { get; init; }
         public object Summary { get; init; } = new
         {
             installed = 0,

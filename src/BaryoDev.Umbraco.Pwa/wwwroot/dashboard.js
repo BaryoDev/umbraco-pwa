@@ -19,6 +19,7 @@ class BaryoDevPwaDashboard extends Base {
   #readiness = null;
   #rows = [];
   #weekly = [];
+  #weeklyFailed = false;
   #state = "loading"; // loading | ready | error
   #error = "";
   #installedOnly = false;
@@ -39,9 +40,10 @@ class BaryoDevPwaDashboard extends Base {
         this.#get(`${API}/summary`),
         this.#get(`${API}/readiness`),
         this.#get(`${API}/installs?installedOnly=${this.#installedOnly}`),
-        this.#get(`${API}/installs/weekly?weeks=12`),
+        this.#get(`${API}/installs/weekly?weeks=12`).catch(() => null),
       ]);
-      this.#weekly = Array.isArray(weekly) ? weekly : [];
+      this.#weeklyFailed = !Array.isArray(weekly);
+      this.#weekly = this.#weeklyFailed ? [] : weekly;
       this.#summary = summary;
       this.#readiness = readiness;
       this.#rows = rows;
@@ -259,6 +261,13 @@ class BaryoDevPwaDashboard extends Base {
       count: Math.max(0, Number(w.count) || 0),
     }));
     const total = weeks.reduce((sum, w) => sum + w.count, 0);
+
+    if (this.#weeklyFailed) {
+      return `<div class="pwa-chart pwa-chart-unavailable">
+        <h3>Installs per week</h3>
+        <p class="pwa-detail">Weekly installs are unavailable.</p>
+      </div>`;
+    }
 
     if (!weeks.length || total === 0) {
       return `<div class="pwa-chart pwa-chart-empty">
