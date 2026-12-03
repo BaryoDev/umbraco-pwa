@@ -9,8 +9,8 @@ namespace BaryoDev.Umbraco.Pwa.Browser.Tests;
 /// <remarks>
 /// The update is real: a second script URL is registered for the same scope, so the browser
 /// installs a new worker, which skips waiting and claims the page exactly as a deploy would.
-/// The Enabled switch has no real-worker test because the fixture site runs with the defaults.
-/// There the constant in the served script is rewritten and the controller is stubbed.
+/// The fixture site turns the notice on, because it is off by default. The off state has no
+/// real-worker test: the constant in the served script is rewritten and the controller is stubbed.
 /// </remarks>
 [Collection(LiveSiteCollection.Name)]
 public class UpdateNoticeTests
@@ -141,7 +141,7 @@ public class UpdateNoticeTests
     [Theory]
     [InlineData(true, 1)]
     [InlineData(false, 0)]
-    public async Task The_enabled_switch_turns_the_notice_on_and_off(bool enabled, int expected)
+    public async Task The_notice_shows_when_enabled_and_does_not_appear_when_off_as_by_default(bool enabled, int expected)
     {
         _site.EnableNetwork();
         using var http = new HttpClient();

@@ -101,8 +101,10 @@ public class PwaOptions
 /// </remarks>
 public class PwaUpdateNoticeOptions
 {
-    /// <summary>On by default.</summary>
-    public bool Enabled { get; set; } = true;
+    /// <summary>
+    /// Off by default. Turn it on with <c>UpdateNotice:Enabled</c> set to <c>true</c> in appsettings.
+    /// </summary>
+    public bool Enabled { get; set; }
 
     public string Message { get; set; } = "A new version is available.";
 

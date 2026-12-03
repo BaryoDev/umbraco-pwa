@@ -571,9 +571,20 @@ public class InstallPromptTests
     }
 
     [Fact]
-    public async Task The_update_notice_is_on_with_default_text()
+    public async Task The_update_notice_is_off_by_default()
     {
         var source = await Client();
+
+        source.ShouldContain("var UPDATE_NOTICE = false;");
+    }
+
+    [Fact]
+    public void Enabling_the_update_notice_with_default_texts_puts_it_on()
+    {
+        var options = new PwaOptions();
+        options.UpdateNotice.Enabled = true;
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
 
         source.ShouldContain("var UPDATE_NOTICE = true;");
         source.ShouldContain("var UPDATE_TEXT = \"A new version is available.\";");
