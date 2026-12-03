@@ -229,6 +229,8 @@ public class LiveSiteFixture : IAsyncLifetime
         env["BaryoDev__Pwa__InstallPrompt__MinVisits"] = "0";
         env["BaryoDev__Pwa__InstallPrompt__MinScrollPercent"] = "0";
         env["BaryoDev__Pwa__InstallPrompt__MinSecondsOnPage"] = "0";
+        // The update notice is off by default, so the fixture turns it on.
+        env["BaryoDev__Pwa__UpdateNotice__Enabled"] = "true";
         env["BaryoDev__Pwa__ServiceWorker__CachePrefix"] = "browsertest";
         env["BaryoDev__Pwa__ServiceWorker__Version"] = "bt1";
         // A static file rather than "/", deliberately. A freshly installed Umbraco with no
