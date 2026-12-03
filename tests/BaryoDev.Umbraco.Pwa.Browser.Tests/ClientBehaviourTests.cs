@@ -324,17 +324,140 @@ public class ClientBehaviourTests
     /// <summary>
     /// Dispatches <c>beforeinstallprompt</c> and returns whether the script cancelled it.
     /// </summary>
-    private static Task<bool> OfferInstall(IPage page) =>
+    private static Task<bool> OfferInstall(IPage page, string outcome = "accepted") =>
         page.EvaluateAsync<bool>(
             """
-            () => {
+            (outcome) => {
               const event = new Event('beforeinstallprompt', { cancelable: true });
               event.prompt = () => { window.bdPromptCalled = true; return Promise.resolve(); };
-              event.userChoice = Promise.resolve({ outcome: 'accepted' });
+              event.userChoice = Promise.resolve({ outcome });
               window.dispatchEvent(event);
               return event.defaultPrevented;
             }
-            """);
+            """,
+            outcome);
+
+    /// <summary>Serves the real client script with the funnel switch flipped, as TrackInstallFunnel would.</summary>
+    private async Task<IPage> FunnelPage(bool on)
+    {
+        var page = await NewPageAsync(Android);
+        if (on)
+        {
+            using var http = new HttpClient();
+            var script = await http.GetStringAsync(_site.BaseUrl + "/baryodev-pwa.js");
+            script.ShouldContain("var FUNNEL = false;");
+            var patched = script.Replace("var FUNNEL = false;", "var FUNNEL = true;", StringComparison.Ordinal);
+            await page.RouteAsync(
+                url => new Uri(url).AbsolutePath == "/baryodev-pwa.js",
+                route => route.FulfillAsync(new() { ContentType = "text/javascript", Body = patched }));
+        }
+
+        return page;
+    }
+
+    private static Task<IRequest> FunnelReport(IPage page, Func<Task> action, string field) =>
+        page.RunAndWaitForRequestAsync(
+            action,
+            r => r.Method == "POST" && new Uri(r.Url).AbsolutePath == Report && r.PostData!.Contains(field));
+
+    [Fact]
+    public async Task A_dismissed_prompt_is_reported_as_a_dismissal_and_counted()
+    {
+        var page = await FunnelPage(on: true);
+        await page.AddInitScriptAsync("localStorage.setItem('bd_pwa_funnel', JSON.stringify({ dismissCount: 2 }));");
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await OfferInstall(page, "dismissed");
+
+        var request = await FunnelReport(
+            page,
+            () => page.Locator($"{Banner} button", new() { HasTextString = "Install" }).ClickAsync(),
+            "promptOutcome");
+
+        var body = JsonDocument.Parse(request.PostData!).RootElement;
+        body.GetProperty("promptOutcome").GetString().ShouldBe("dismissed");
+        body.GetProperty("dismissCount").GetInt32().ShouldBe(3);
+        body.TryGetProperty("promptEligibleAt", out _).ShouldBeTrue();
+        body.TryGetProperty("promptShownAt", out _).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task An_accepted_prompt_is_reported_without_a_dismissal()
+    {
+        var page = await FunnelPage(on: true);
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await OfferInstall(page, "accepted");
+
+        var request = await FunnelReport(
+            page,
+            () => page.Locator($"{Banner} button", new() { HasTextString = "Install" }).ClickAsync(),
+            "promptOutcome");
+
+        var body = JsonDocument.Parse(request.PostData!).RootElement;
+        body.GetProperty("promptOutcome").GetString().ShouldBe("accepted");
+        body.TryGetProperty("dismissCount", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task A_reload_on_an_eligible_device_with_nothing_new_sends_only_the_page_load_report()
+    {
+        var page = await FunnelPage(on: true);
+        await page.AddInitScriptAsync(
+            "if (!localStorage.getItem('bd_pwa_funnel')) localStorage.setItem('bd_pwa_funnel', JSON.stringify({ eligibleAt: '2026-01-01T00:00:00.000Z' }));");
+        var bodies = new List<string>();
+        page.Request += (_, r) =>
+        {
+            if (r.Method == "POST" && new Uri(r.Url).AbsolutePath == Report) bodies.Add(r.PostData ?? "");
+        };
+
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await OfferInstall(page, "accepted");
+        await page.ReloadAsync();
+        await OfferInstall(page, "accepted");
+        await page.WaitForTimeoutAsync(500);
+
+        // One report per page load, none for the unchanged funnel.
+        bodies.Count.ShouldBe(2);
+        bodies.ShouldAllBe(b => !b.Contains("funnelOnly"));
+    }
+
+    [Fact]
+    public async Task A_funnel_change_is_sent_as_a_funnel_only_report()
+    {
+        var page = await FunnelPage(on: true);
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+
+        var request = await FunnelReport(page, () => OfferInstall(page, "accepted"), "funnelOnly");
+
+        var body = JsonDocument.Parse(request.PostData!).RootElement;
+        body.GetProperty("funnelOnly").GetBoolean().ShouldBeTrue();
+        body.TryGetProperty("promptEligibleAt", out _).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task With_the_funnel_off_nothing_is_stored_or_sent()
+    {
+        var page = await FunnelPage(on: false);
+        var bodies = new List<string>();
+        page.Request += (_, r) =>
+        {
+            if (r.Method == "POST" && new Uri(r.Url).AbsolutePath == Report) bodies.Add(r.PostData ?? "");
+        };
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await OfferInstall(page, "dismissed");
+        await page.Locator($"{Banner} button", new() { HasTextString = "Install" }).ClickAsync();
+        await page.Locator(Banner).WaitForAsync(new() { State = WaitForSelectorState.Detached });
+        await page.ReloadAsync();
+
+        (await page.EvaluateAsync<bool>("() => localStorage.getItem('bd_pwa_funnel') === null")).ShouldBeTrue();
+        bodies.ShouldNotBeEmpty();
+        foreach (var body in bodies)
+        {
+            body.ShouldNotContain("promptEligibleAt");
+            body.ShouldNotContain("promptShownAt");
+            body.ShouldNotContain("promptOutcome");
+            body.ShouldNotContain("dismissCount");
+        }
+    }
 
     [Fact]
     public async Task The_next_launch_reports_the_shell_version_the_first_controlled_load_stored()

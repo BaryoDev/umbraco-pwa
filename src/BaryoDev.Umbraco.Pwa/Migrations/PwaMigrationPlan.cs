@@ -17,11 +17,14 @@ internal class PwaMigrationPlan : MigrationPlan
 
     public const string ShellVersionState = "baryodev-pwa-shell-version";
 
+    public const string InstallFunnelState = "baryodev-pwa-install-funnel";
+
     public PwaMigrationPlan() : base("BaryoDevPwa")
     {
         From(string.Empty)
             .To<AddPwaInstallTable>(InitialState)
-            .To<AddShellVersionColumns>(ShellVersionState);
+            .To<AddShellVersionColumns>(ShellVersionState)
+            .To<AddInstallFunnelColumns>(InstallFunnelState);
     }
 }
 
@@ -42,6 +45,39 @@ internal class AddShellVersionColumns : AsyncMigrationBase
         if (!ColumnExists(PwaInstallDto.TableName, "shellUpdatedAt"))
         {
             Create.Column("shellUpdatedAt").OnTable(PwaInstallDto.TableName).AsDateTime().Nullable().Do();
+        }
+
+        return Task.CompletedTask;
+    }
+}
+
+internal class AddInstallFunnelColumns : AsyncMigrationBase
+{
+    public AddInstallFunnelColumns(IMigrationContext context) : base(context)
+    {
+    }
+
+    protected override Task MigrateAsync()
+    {
+        // A fresh site gets these from the table step, which is built from the current DTO.
+        if (!ColumnExists(PwaInstallDto.TableName, "promptEligibleAt"))
+        {
+            Create.Column("promptEligibleAt").OnTable(PwaInstallDto.TableName).AsDateTime().Nullable().Do();
+        }
+
+        if (!ColumnExists(PwaInstallDto.TableName, "promptShownAt"))
+        {
+            Create.Column("promptShownAt").OnTable(PwaInstallDto.TableName).AsDateTime().Nullable().Do();
+        }
+
+        if (!ColumnExists(PwaInstallDto.TableName, "promptOutcome"))
+        {
+            Create.Column("promptOutcome").OnTable(PwaInstallDto.TableName).AsString(16).Nullable().Do();
+        }
+
+        if (!ColumnExists(PwaInstallDto.TableName, "dismissCount"))
+        {
+            Create.Column("dismissCount").OnTable(PwaInstallDto.TableName).AsInt32().Nullable().Do();
         }
 
         return Task.CompletedTask;

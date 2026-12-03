@@ -23,6 +23,15 @@ public class PwaOptions
     public bool TrackInstalledOnly { get; set; }
 
     /// <summary>
+    /// Also record the install funnel: when the browser offered installation, when the prompt was
+    /// shown, and whether the visitor accepted or dismissed it. Off by default. With
+    /// <see cref="TrackInstalls"/> off nothing is recorded whatever this says. With
+    /// <see cref="TrackInstalledOnly"/> on, rows are not stored before install, so dismissals
+    /// cannot be counted.
+    /// </summary>
+    public bool TrackInstallFunnel { get; set; }
+
+    /// <summary>
     /// Delete rows not seen for this many days. Zero, the default, keeps everything forever.
     /// </summary>
     /// <remarks>

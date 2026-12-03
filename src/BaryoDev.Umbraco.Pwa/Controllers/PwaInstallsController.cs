@@ -3,8 +3,7 @@ using BaryoDev.Umbraco.Pwa.Services;
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc;
-using Umbraco.Cms.Api.Management.Controllers;
+using Microsoft.AspNetCore.Mvc;using Umbraco.Cms.Api.Management.Controllers;
 using Umbraco.Cms.Api.Management.Routing;
 using Umbraco.Cms.Web.Common.Authorization;
 
@@ -45,6 +44,13 @@ public class PwaInstallsController : ManagementApiControllerBase
     [ProducesResponseType(typeof(IEnumerable<PwaShellShare>), StatusCodes.Status200OK)]
     public async Task<IActionResult> Shells(CancellationToken cancellationToken)
         => Ok(await _installs.GetShellSpreadAsync(cancellationToken));
+
+    /// <summary>Install funnel totals. Chromium only: devices without beforeinstallprompt are left out.</summary>
+    [HttpGet("installs/funnel")]
+    [MapToApiVersion("1.0")]
+    [ProducesResponseType(typeof(PwaInstallFunnel), StatusCodes.Status200OK)]
+    public async Task<IActionResult> Funnel(CancellationToken cancellationToken)
+        => Ok(await _installs.GetInstallFunnelAsync(cancellationToken));
 
     /// <summary>Installs per week, oldest first, including empty weeks. Weeks is clamped to 1..52.</summary>
     [HttpGet("installs/weekly")]

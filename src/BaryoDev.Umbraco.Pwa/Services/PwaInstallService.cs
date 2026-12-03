@@ -43,6 +43,19 @@ public interface IPwaInstallService
     }
 
     /// <summary>
+    /// Funnel totals: eligible, prompted, dismissed, accepted, and the devices that have no install
+    /// prompt API at all. <c>Enabled</c> is false when TrackInstallFunnel is off, and then nothing is counted.
+    /// </summary>
+    /// <remarks>
+    /// The default body keeps implementations written before this member compiling: it counts the
+    /// rows from <see cref="GetAllAsync"/>. <see cref="PwaInstallService"/> selects only the funnel columns.
+    /// </remarks>
+    // An implementation written before the funnel cannot know whether TrackInstallFunnel is on, so
+    // it reports the funnel as off rather than counting rows it never recorded.
+    Task<PwaInstallFunnel> GetInstallFunnelAsync(CancellationToken ct = default)
+        => Task.FromResult(new PwaInstallFunnel { Enabled = false });
+
+    /// <summary>
     /// Installs per week for the last <paramref name="weeks"/> weeks (clamped to 1..52), oldest first,
     /// including weeks with no installs. Weeks start on Monday at 00:00 UTC.
     /// </summary>
@@ -87,6 +100,37 @@ internal static class PwaShellSpread
             .ThenBy(s => s.ShellVersion is null)
             .ThenBy(s => s.ShellVersion, StringComparer.Ordinal)
             .ToList();
+    }
+}
+
+internal static class PwaFunnel
+{
+    /// <summary>
+    /// A device that never fired beforeinstallprompt is not eligible and is not ineligible either:
+    /// it is outside the funnel. Every such device is counted separately.
+    /// </summary>
+    public static PwaInstallFunnel Count(
+        IEnumerable<(string? Platform, DateTime? EligibleAt, DateTime? ShownAt, string? Outcome, int? DismissCount)> devices)
+    {
+        var funnel = new PwaInstallFunnel();
+        foreach (var d in devices)
+        {
+            if (d.EligibleAt is null)
+            {
+                funnel.DevicesWithoutPromptApi++;
+                continue;
+            }
+
+            funnel.Eligible++;
+            var dismissed = d.DismissCount > 0 || d.Outcome == "dismissed";
+            var accepted = d.Outcome == "accepted";
+            // Any trace of a prompt counts as prompted, so the later steps are always subsets of it.
+            if (d.ShownAt is not null || dismissed || accepted) funnel.Prompted++;
+            if (dismissed) funnel.Dismissed++;
+            if (accepted) funnel.Accepted++;
+        }
+
+        return funnel;
     }
 }
 
@@ -154,6 +198,18 @@ internal class PwaInstallService : IPwaInstallService
         var shellVersion = ShellVersion(report.ShellVersion);
         var shellUpdatedAt = shellVersion is null ? null : ShellUpdatedAt(report.ShellUpdatedAt);
 
+        // Funnel fields are read only with the switch on. Off, a client that sends them changes nothing.
+        var funnel = options.TrackInstallFunnel;
+        var promptEligibleAt = funnel ? FunnelTime(report.PromptEligibleAt) : null;
+        var promptShownAt = funnel ? FunnelTime(report.PromptShownAt) : null;
+        var promptOutcome = funnel ? PromptOutcome(report.PromptOutcome) : null;
+        var dismissCount = funnel ? DismissCount(report.DismissCount) : null;
+
+        // A funnel-only report is not a page load: it leaves launchCount, lastSeenAt, displayMode and
+        // platform alone. With the funnel off it has nothing to store.
+        var funnelOnly = report.FunnelOnly;
+        if (funnelOnly && !funnel) return;
+
         var displayMode = KnownDisplayModes.Contains(report.DisplayMode) ? report.DisplayMode : "browser";
         // A browser in F11 full screen also reports "fullscreen", so it only counts when the
         // manifest asks for it, as the client script does.
@@ -182,20 +238,38 @@ internal class PwaInstallService : IPwaInstallService
                 FirstSeenAt = now,
                 LastSeenAt = now,
                 InstalledAt = installed ? now : null,
-                LaunchCount = 1,
+                LaunchCount = funnelOnly ? 0 : 1,
                 ShellVersion = shellVersion,
                 ShellUpdatedAt = shellUpdatedAt,
+                PromptEligibleAt = promptEligibleAt,
+                PromptShownAt = promptShownAt,
+                PromptOutcome = promptOutcome,
+                DismissCount = dismissCount,
             },
-            "SET displayMode = @displayMode, platform = @platform, " +
-            "lastSeenAt = @now, launchCount = launchCount + 1, " +
+            (funnelOnly
+                ? "SET "
+                : "SET displayMode = @displayMode, platform = @platform, " +
+                  "lastSeenAt = @now, launchCount = launchCount + 1, ") +
             "shellVersion = COALESCE(@shellVersion, shellVersion), " +
             "shellUpdatedAt = CASE WHEN @shellVersion IS NULL THEN shellUpdatedAt " +
             "WHEN @shellUpdatedAt IS NULL AND shellVersion = @shellVersion THEN shellUpdatedAt " +
             "ELSE @shellUpdatedAt END, " +
+            "promptEligibleAt = CASE WHEN @promptEligibleAt IS NULL THEN promptEligibleAt " +
+            "WHEN promptEligibleAt IS NULL OR @promptEligibleAt < promptEligibleAt THEN @promptEligibleAt " +
+            "ELSE promptEligibleAt END, " +
+            "promptShownAt = CASE WHEN @promptShownAt IS NULL THEN promptShownAt " +
+            "WHEN promptShownAt IS NULL OR @promptShownAt > promptShownAt THEN @promptShownAt " +
+            "ELSE promptShownAt END, " +
+            "promptOutcome = CASE WHEN @promptOutcome IS NULL THEN promptOutcome " +
+            "WHEN promptOutcome = 'accepted' THEN promptOutcome " +
+            "ELSE @promptOutcome END, " +
+            "dismissCount = CASE WHEN @dismissCount IS NULL THEN dismissCount " +
+            "WHEN dismissCount IS NULL OR @dismissCount > dismissCount THEN @dismissCount " +
+            "ELSE dismissCount END, " +
             "installed = CASE WHEN @installed = 1 THEN 1 ELSE installed END, " +
             "installedAt = CASE WHEN @installed = 1 AND installed = 0 THEN @now ELSE installedAt END " +
             "WHERE deviceId = @deviceId",
-            new { displayMode, platform = Platform(report.Platform), now, installed, deviceId, shellVersion, shellUpdatedAt });
+            new { displayMode, platform = Platform(report.Platform), now, installed, deviceId, shellVersion, shellUpdatedAt, promptEligibleAt, promptShownAt, promptOutcome, dismissCount });
 
         scope.Complete();
     }
@@ -294,6 +368,26 @@ internal class PwaInstallService : IPwaInstallService
         return Task.FromResult(PwaShellSpread.Group(devices));
     }
 
+    public Task<PwaInstallFunnel> GetInstallFunnelAsync(CancellationToken ct = default)
+    {
+        var options = _options.CurrentValue;
+        var enabled = options.TrackInstalls && options.TrackInstallFunnel;
+        if (!enabled) return Task.FromResult(new PwaInstallFunnel { InstalledOnly = options.TrackInstalledOnly });
+
+        using var scope = _scopeProvider.CreateScope(autoComplete: true);
+        var sql = scope.SqlContext.Sql()
+            .Select<PwaInstallDto>(x => x.Platform, x => x.PromptEligibleAt, x => x.PromptShownAt, x => x.PromptOutcome, x => x.DismissCount)
+            .From<PwaInstallDto>();
+
+        var devices = scope.Database.Fetch<PwaInstallDto>(sql)
+            .Select(d => (d.Platform, d.PromptEligibleAt, d.PromptShownAt, d.PromptOutcome, d.DismissCount));
+
+        var funnel = PwaFunnel.Count(devices);
+        funnel.Enabled = true;
+        funnel.InstalledOnly = options.TrackInstalledOnly;
+        return Task.FromResult(funnel);
+    }
+
     public Task<IReadOnlyList<PwaInstallWeek>> GetWeeklyInstallsAsync(int weeks = 12, CancellationToken ct = default)
     {
         var now = DateTime.UtcNow;
@@ -324,7 +418,24 @@ internal class PwaInstallService : IPwaInstallService
         LaunchCount = dto.LaunchCount,
         ShellVersion = dto.ShellVersion,
         ShellUpdatedAt = dto.ShellUpdatedAt,
+        PromptEligibleAt = dto.PromptEligibleAt,
+        PromptShownAt = dto.PromptShownAt,
+        PromptOutcome = dto.PromptOutcome,
+        DismissCount = dto.DismissCount,
     };
+
+    /// <summary>A UTC time, same bounds as the shell time.</summary>
+    internal static DateTime? FunnelTime(DateTime? value) => ShellUpdatedAt(value);
+
+    /// <summary>accepted or dismissed, nothing else.</summary>
+    internal static string? PromptOutcome(string? value)
+    {
+        var v = value?.Trim().ToLowerInvariant();
+        return v is "accepted" or "dismissed" ? v : null;
+    }
+
+    /// <summary>A plausible count, 0 to 1000. Anything else is dropped.</summary>
+    internal static int? DismissCount(int? value) => value is >= 0 and <= 1000 ? value : null;
 
     /// <summary>Hex only, up to 16 characters. Anything else is dropped rather than rewritten.</summary>
     internal static string? ShellVersion(string? value)

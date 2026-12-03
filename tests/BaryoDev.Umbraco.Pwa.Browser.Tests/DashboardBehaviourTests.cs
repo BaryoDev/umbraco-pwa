@@ -219,6 +219,88 @@ public class DashboardBehaviourTests
     }
 
     [Fact]
+    public async Task The_funnel_shows_four_rows_with_conversion_and_the_ios_note_in_visible_text()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Funnel = new
+            {
+                enabled = true,
+                installedOnly = false,
+                eligible = 400,
+                prompted = 200,
+                dismissed = 150,
+                accepted = 20,
+                devicesWithoutPromptApi = 37,
+            },
+        });
+
+        var rows = page.Locator("baryodev-pwa-dashboard .pwa-funnel-row");
+        await rows.First.WaitForAsync();
+
+        (await rows.CountAsync()).ShouldBe(4);
+        (await rows.Nth(0).InnerTextAsync()).ShouldContain("400");
+        (await rows.Nth(1).InnerTextAsync()).ShouldContain("200 (50% of eligible)");
+        (await rows.Nth(2).InnerTextAsync()).ShouldContain("150 (75% of prompted)");
+        (await rows.Nth(3).InnerTextAsync()).ShouldContain("20 (10% of prompted)");
+
+        var note = page.Locator("baryodev-pwa-dashboard .pwa-funnel-ios");
+        (await note.IsVisibleAsync()).ShouldBeTrue();
+        var text = await note.InnerTextAsync();
+        text.ShouldContain("Only browsers that offer an install prompt");
+        text.ShouldContain("iOS");
+        text.ShouldContain("37 tracked devices have no recorded install prompt event");
+        (await page.Locator("baryodev-pwa-dashboard .pwa-funnel-installed-only").CountAsync()).ShouldBe(0);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-funnel [title], baryodev-pwa-dashboard .pwa-funnel title").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task The_funnel_says_dismissals_are_not_counted_when_only_installs_are_stored()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Funnel = new { enabled = true, installedOnly = true, eligible = 1, prompted = 1, dismissed = 0, accepted = 1, devicesWithoutPromptApi = 0 },
+        });
+
+        var note = page.Locator("baryodev-pwa-dashboard .pwa-funnel-installed-only");
+        await note.WaitForAsync();
+
+        (await note.InnerTextAsync()).ShouldContain("Dismissals cannot be counted");
+    }
+
+    [Fact]
+    public async Task With_the_funnel_off_one_line_says_how_to_turn_it_on_and_there_is_no_chart()
+    {
+        var page = await OpenDashboard(new DashboardResponses());
+
+        var off = page.Locator("baryodev-pwa-dashboard .pwa-funnel-off");
+        await off.WaitForAsync();
+
+        (await off.InnerTextAsync()).ShouldContain("TrackInstallFunnel");
+        (await page.Locator("baryodev-pwa-dashboard .pwa-funnel-row").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_failed_funnel_call_leaves_the_rest_of_the_dashboard_in_place()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            FunnelStatus = 500,
+            Rows = Devices(2),
+            Weekly = new object[] { new { weekStart = "2026-11-23", count = 5 } },
+        });
+
+        var note = page.Locator("baryodev-pwa-dashboard .pwa-funnel-unavailable");
+        await note.WaitForAsync();
+
+        (await note.InnerTextAsync()).ShouldContain("The install funnel is unavailable.");
+        (await page.Locator("baryodev-pwa-dashboard tbody tr").CountAsync()).ShouldBe(2);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-stats").CountAsync()).ShouldBe(1);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-chart svg").CountAsync()).ShouldBe(1);
+        (await page.Locator("#retry").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
     public async Task First_page_shows_the_servers_items_and_the_range_line()
     {
         var page = await OpenDashboard(new DashboardResponses { Rows = Devices(5), PageSize = 2 });
@@ -476,7 +558,7 @@ public class DashboardBehaviourTests
             lock (authHeaders)
             {
                 authHeaders.Add(route.Request.Headers.GetValueOrDefault("authorization"));
-                if (authHeaders.Count == 5)
+                if (authHeaders.Count == 6)
                 {
                     allSent.TrySetResult();
                 }
@@ -488,7 +570,7 @@ public class DashboardBehaviourTests
         await page.GotoAsync("/backoffice-preview.html");
         await allSent.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        authHeaders.Count.ShouldBe(5);
+        authHeaders.Count.ShouldBe(6);
         authHeaders.ShouldAllBe(h => h == "Bearer stub-token");
     }
 
@@ -569,7 +651,9 @@ public class DashboardBehaviourTests
                     ? responses.Weekly
                     : url.Contains("/installs/shells")
                         ? responses.Shells
-                        : PageOf(responses, url);
+                        : url.Contains("/installs/funnel")
+                            ? responses.Funnel
+                            : PageOf(responses, url);
 
         await route.FulfillAsync(new()
         {
@@ -577,7 +661,9 @@ public class DashboardBehaviourTests
                 ? ws
                 : url.Contains("/installs/shells") && responses.ShellsStatus is int ss
                     ? ss
-                    : isPage && responses.PageStatus is int ps ? ps : responses.Status,
+                    : url.Contains("/installs/funnel") && responses.FunnelStatus is int fs
+                        ? fs
+                        : isPage && responses.PageStatus is int ps ? ps : responses.Status,
             ContentType = "application/json",
             Body = JsonSerializer.Serialize(body, JsonOptions),
         });
@@ -633,6 +719,17 @@ public class DashboardBehaviourTests
         public int? WeeklyStatus { get; init; }
         public int? ShellsStatus { get; init; }
         public object Shells { get; init; } = Array.Empty<object>();
+        public int? FunnelStatus { get; init; }
+        public object Funnel { get; init; } = new
+        {
+            enabled = false,
+            installedOnly = false,
+            eligible = 0,
+            prompted = 0,
+            dismissed = 0,
+            accepted = 0,
+            devicesWithoutPromptApi = 0,
+        };
         public object Summary { get; init; } = new
         {
             installed = 0,
