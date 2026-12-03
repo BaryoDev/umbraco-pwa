@@ -37,6 +37,7 @@ class BaryoDevPwaDashboard extends Base {
   }
 
   async #load() {
+    const request = ++this.#pageRequest;
     this.#state = "loading";
     this.#render();
 
@@ -44,9 +45,10 @@ class BaryoDevPwaDashboard extends Base {
       const [summary, readiness, page, weekly] = await Promise.all([
         this.#get(`${API}/summary`),
         this.#get(`${API}/readiness`),
-        this.#get(this.#pageUrl(this.#skip)),
+        this.#fetchPage(this.#skip),
         this.#get(`${API}/installs/weekly?weeks=12`).catch(() => null),
       ]);
+      if (request !== this.#pageRequest) return;
       this.#weeklyFailed = !Array.isArray(weekly);
       this.#weekly = this.#weeklyFailed ? [] : weekly;
       this.#summary = summary;
@@ -55,6 +57,7 @@ class BaryoDevPwaDashboard extends Base {
       this.#pageError = "";
       this.#state = "ready";
     } catch (err) {
+      if (request !== this.#pageRequest) return;
       this.#error = err && err.message ? err.message : "Could not load install data.";
       this.#state = "error";
     }
@@ -65,6 +68,19 @@ class BaryoDevPwaDashboard extends Base {
   // No take is sent, so the page size is whatever the server defaults to.
   #pageUrl(skip) {
     return `${API}/installs/page?skip=${skip}&installedOnly=${this.#installedOnly}`;
+  }
+
+  // If rows were deleted since the last view, the requested page can be empty while the total is
+  // not. Step back to the last page that has rows and fetch once more.
+  async #fetchPage(skip) {
+    const page = await this.#get(this.#pageUrl(skip));
+    const items = Array.isArray(page && page.items) ? page.items : [];
+    const total = Number(page && page.total) || 0;
+    const take = Number(page && page.take) || 0;
+    if (!items.length && total > 0 && skip > 0 && take > 0) {
+      return this.#get(this.#pageUrl(Math.floor((total - 1) / take) * take));
+    }
+    return page;
   }
 
   #applyPage(page) {
@@ -78,7 +94,7 @@ class BaryoDevPwaDashboard extends Base {
   async #loadPage(skip, focusId) {
     const request = ++this.#pageRequest;
     try {
-      const page = await this.#get(this.#pageUrl(skip));
+      const page = await this.#fetchPage(skip);
       if (request !== this.#pageRequest) return;
       this.#applyPage(page);
       this.#pageError = "";
