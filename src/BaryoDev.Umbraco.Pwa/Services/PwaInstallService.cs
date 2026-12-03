@@ -15,7 +15,15 @@ public interface IPwaInstallService
     Task<IReadOnlyList<PwaInstallModel>> GetAllAsync(bool installedOnly, CancellationToken ct = default);
 
     /// <summary>One page of tracked browsers in the same order as <see cref="GetAllAsync"/>, with the total row count.</summary>
-    Task<PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, CancellationToken ct = default);
+    /// <remarks>
+    /// The default body keeps implementations written before this member compiling: it reads every row
+    /// and pages in memory. <see cref="PwaInstallService"/> pages in SQL.
+    /// </remarks>
+    async Task<PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, CancellationToken ct = default)
+    {
+        var all = await GetAllAsync(installedOnly, ct);
+        return new PwaInstallPage { Items = all.Skip(skip).Take(take).ToList(), Total = all.Count, Skip = skip, Take = take };
+    }
 
     Task<PwaInstallSummary> GetSummaryAsync(CancellationToken ct = default);
 }

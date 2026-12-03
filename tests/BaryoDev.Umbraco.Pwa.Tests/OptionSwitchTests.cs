@@ -176,8 +176,6 @@ public class OptionSwitchTests
         public Task ReportAsync(PwaReportRequest report, CancellationToken ct = default) => Task.CompletedTask;
         public Task<IReadOnlyList<PwaInstallModel>> GetAllAsync(bool installedOnly, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<PwaInstallModel>>([]);
-        public Task<PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, CancellationToken ct = default) =>
-            Task.FromResult(new PwaInstallPage());
         public Task<PwaInstallSummary> GetSummaryAsync(CancellationToken ct = default) =>
             Task.FromResult(new PwaInstallSummary());
     }
