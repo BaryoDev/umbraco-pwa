@@ -533,23 +533,58 @@ public class ReadinessTests
     }
 
     [Fact]
-    public async Task Missing_narrow_screenshot_is_an_advisory_and_never_blocks()
+    public async Task No_screenshots_is_an_advisory_naming_mobile_and_desktop()
+    {
+        var check = await ScreenshotCheck();
+
+        check.Passed.ShouldBeFalse();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("mobile");
+        check.Detail.ShouldContain("desktop");
+    }
+
+    [Fact]
+    public async Task Only_a_narrow_screenshot_is_an_advisory_naming_desktop()
+    {
+        var check = await ScreenshotCheck(
+            new PwaScreenshot { Src = "/n.png", Sizes = "1080x1920", FormFactor = "narrow" });
+
+        check.Passed.ShouldBeFalse();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("desktop");
+        check.Detail.ShouldNotContain("mobile shows");
+    }
+
+    [Fact]
+    public async Task Only_a_wide_screenshot_is_an_advisory_naming_mobile()
     {
         var check = await ScreenshotCheck(
             new PwaScreenshot { Src = "/w.png", Sizes = "1920x1080", FormFactor = "wide" });
 
         check.Passed.ShouldBeFalse();
         check.Advisory.ShouldBeTrue();
-        check.Detail.ShouldContain("narrow");
+        check.Detail.ShouldContain("mobile");
+        check.Detail.ShouldNotContain("desktop shows");
     }
 
     [Fact]
-    public async Task A_narrow_screenshot_satisfies_the_screenshots_advisory()
+    public async Task Narrow_and_wide_screenshots_pass_the_advisory()
     {
         var check = await ScreenshotCheck(
-            new PwaScreenshot { Src = "/n.png", Sizes = "1080x1920", FormFactor = "narrow" });
+            new PwaScreenshot { Src = "/n.png", Sizes = "1080x1920", FormFactor = "narrow" },
+            new PwaScreenshot { Src = "/w.png", Sizes = "1920x1080", FormFactor = "wide" });
 
         check.Passed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task The_screenshots_advisory_never_blocks()
+    {
+        var check = await ScreenshotCheck();
+
+        check.Advisory.ShouldBeTrue();
+        (await Check()).Checks.Where(c => c.Name == "Install screenshots")
+            .ShouldAllBe(c => c.Advisory);
     }
 
     [Fact]

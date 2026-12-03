@@ -57,8 +57,9 @@ manifest, a service worker and install tracking.
 **Chrome will not offer to install a site without a 192px and a 512px icon**, so those two entries
 are the difference between the package working and appearing not to.
 
-Screenshots are optional. Chrome shows its richer install dialogue only when at least one has
-`FormFactor` set to `narrow`; `wide` is for desktop. A `FormFactor` other than `narrow` or `wide`
+Screenshots are optional. Chrome shows its richer install dialogue on mobile when at least one has
+`FormFactor` set to `narrow`, and on desktop when at least one is `wide`. Declare both to cover
+both. A `FormFactor` other than `narrow` or `wide`
 is left out of the manifest, and the readiness check (advisory, never blocking) names it.
 
 ```jsonc

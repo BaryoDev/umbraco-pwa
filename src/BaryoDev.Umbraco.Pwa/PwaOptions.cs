@@ -189,8 +189,9 @@ public class PwaManifestOptions
     public List<PwaIcon> Icons { get; set; } = new();
 
     /// <summary>
-    /// Screenshots for the install dialogue. Chrome shows the richer dialogue only when at least
-    /// one has <see cref="PwaScreenshot.FormFactor"/> "narrow". The key is omitted when empty.
+    /// Screenshots for the install dialogue. Chrome shows the richer dialogue on mobile when at
+    /// least one has <see cref="PwaScreenshot.FormFactor"/> "narrow", and on desktop when at least
+    /// one has "wide". The key is omitted when empty.
     /// </summary>
     public List<PwaScreenshot> Screenshots { get; set; } = new();
 
@@ -231,7 +232,8 @@ public class PwaScreenshot
     public string Type { get; set; } = "image/png";
 
     /// <summary>
-    /// "narrow" or "wide". Anything else is left out of the manifest and the readiness check
+    /// "narrow" or "wide". Mobile needs a narrow screenshot and desktop needs a wide one for the
+    /// richer install dialogue. Anything else is left out of the manifest and the readiness check
     /// names it.
     /// </summary>
     public string? FormFactor { get; set; }
