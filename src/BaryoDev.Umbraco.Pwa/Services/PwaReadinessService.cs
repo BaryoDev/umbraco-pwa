@@ -231,6 +231,8 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
         checks.Add(MemberContentCheck(o));
         checks.Add(ImportScriptsCheck(o));
 
+        checks.Add(ScreenshotsCheck(m));
+
         checks.Add(new PwaCheck
         {
             Name = "Maskable icon",
@@ -278,6 +280,45 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
                 : hasProtectedContent
                     ? "Responses for signed-in visitors are marked private, so the worker does not store them."
                     : "No member-protected content configured.",
+        };
+    }
+
+    /// <summary>
+    /// Advisory: Chrome only shows the richer install dialogue on mobile when a narrow
+    /// screenshot is declared and on desktop when a wide one is.
+    /// </summary>
+    private static PwaCheck ScreenshotsCheck(PwaManifestOptions m)
+    {
+        var invalid = m.Screenshots
+            .Where(s => PwaAssetGenerator.CleanFormFactor(s.FormFactor) is null
+                && !string.IsNullOrWhiteSpace(s.FormFactor))
+            .Select(s => s.FormFactor!)
+            .ToList();
+
+        var hasNarrow = m.Screenshots.Any(s => PwaAssetGenerator.CleanFormFactor(s.FormFactor) == "narrow");
+        var hasWide = m.Screenshots.Any(s => PwaAssetGenerator.CleanFormFactor(s.FormFactor) == "wide");
+
+        var missing = new List<string>();
+        if (!hasNarrow)
+            missing.Add("no narrow screenshot, so mobile shows the minimal install prompt");
+        if (!hasWide)
+            missing.Add("no wide screenshot, so desktop shows the minimal install prompt");
+
+        return new PwaCheck
+        {
+            Name = "Install screenshots",
+            Passed = hasNarrow && hasWide && invalid.Count == 0,
+            Advisory = true,
+            Detail = invalid.Count > 0
+                ? "FormFactor must be \"narrow\" or \"wide\", so these were left out of the manifest: "
+                  + string.Join(", ", invalid.Select(v => "'" + v + "'"))
+                  + ". Fix BaryoDev:Pwa:Manifest:Screenshots."
+                : missing.Count == 0
+                    ? "Narrow and wide screenshots are declared."
+                    : "Optional. Chrome shows the richer install dialogue on mobile with a narrow "
+                      + "screenshot and on desktop with a wide one: "
+                      + string.Join("; ", missing)
+                      + ". Add them in BaryoDev:Pwa:Manifest:Screenshots.",
         };
     }
 
