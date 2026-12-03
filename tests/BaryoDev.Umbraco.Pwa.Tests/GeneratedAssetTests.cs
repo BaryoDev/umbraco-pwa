@@ -595,6 +595,19 @@ public class InstallPromptTests
         source.ShouldContain("var UPDATE_BUTTON = \"Neu laden\";");
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void A_blank_update_notice_button_text_falls_back_to_the_default(string blank)
+    {
+        var options = new PwaOptions();
+        options.UpdateNotice.ButtonText = blank;
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var UPDATE_BUTTON = \"Reload\";");
+    }
+
     [Fact]
     public async Task The_prompt_never_shows_to_someone_who_already_installed()
     {
