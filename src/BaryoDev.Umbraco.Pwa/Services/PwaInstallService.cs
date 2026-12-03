@@ -33,13 +33,13 @@ public interface IPwaInstallService
     /// </summary>
     /// <remarks>
     /// The default body keeps implementations written before this member compiling: it groups the
-    /// installed rows from <see cref="GetAllAsync"/>, which carry no shell data, so everything lands
-    /// under the unknown group. <see cref="PwaInstallService"/> reads the stored values.
+    /// installed rows from <see cref="GetAllAsync"/> by their shell version and activation time.
+    /// <see cref="PwaInstallService"/> selects only those two columns.
     /// </remarks>
     async Task<IReadOnlyList<PwaShellShare>> GetShellSpreadAsync(CancellationToken ct = default)
     {
         var all = await GetAllAsync(installedOnly: true, ct);
-        return PwaShellSpread.Group(all.Select(_ => ((string?)null, (DateTime?)null)));
+        return PwaShellSpread.Group(all.Select(d => (d.ShellVersion, PwaShellSpread.ToUtc(d.ShellUpdatedAt))));
     }
 
     /// <summary>
@@ -60,6 +60,15 @@ public interface IPwaInstallService
 
 internal static class PwaShellSpread
 {
+    /// <summary>Stored times are UTC. A value read back as Unspecified is treated as UTC, as the write path does.</summary>
+    public static DateTime? ToUtc(DateTime? value)
+    {
+        if (value is null) return null;
+        return value.Value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)
+            : value.Value.ToUniversalTime();
+    }
+
     public static IReadOnlyList<PwaShellShare> Group(IEnumerable<(string? Version, DateTime? UpdatedAt)> devices)
     {
         var list = devices.ToList();
@@ -280,7 +289,7 @@ internal class PwaInstallService : IPwaInstallService
             .Where<PwaInstallDto>(x => x.Installed);
 
         var devices = scope.Database.Fetch<PwaInstallDto>(sql)
-            .Select(d => (d.ShellVersion, d.ShellUpdatedAt));
+            .Select(d => (d.ShellVersion, PwaShellSpread.ToUtc(d.ShellUpdatedAt)));
 
         return Task.FromResult(PwaShellSpread.Group(devices));
     }

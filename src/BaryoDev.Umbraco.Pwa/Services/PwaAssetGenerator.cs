@@ -237,6 +237,8 @@ const SHELL_VERSION = "";
 const SHELL = {{shell}};
 // Holds one entry, the activation time. Kept out of the stale-cache cleanup so it survives restarts.
 const META = {{meta}};
+// Mirrors TrackInstalls. With tracking off nothing is written to the meta cache.
+const TRACK = {{(_options.CurrentValue.TrackInstalls ? "true" : "false")}};
 const META_KEY = new URL("/__baryodev-pwa-shell", self.location.origin).href;
 const API = {{api}};
 const API_PREFIX = {{apiPrefix}};
@@ -327,7 +329,7 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(keys.filter((k) => k !== SHELL && k !== API && k !== META).map((k) => caches.delete(k))),
       )
-      .then(recordActivation)
+      .then(() => (TRACK ? recordActivation() : undefined))
       .then(() => self.clients.claim()),
   );
 });
@@ -665,7 +667,9 @@ self.addEventListener("fetch", (event) => {
     };
     // The report never waits for the worker. It carries what the last launch stored, and the
     // worker's answer is kept for the next launch.
-    var stored = storedShell();
+    // Only from a controlled page: without a controller the stored values may describe a worker
+    // that no longer runs here.
+    var stored = "serviceWorker" in navigator && navigator.serviceWorker.controller ? storedShell() : null;
     if (stored) {
       body.shellVersion = stored.shellVersion;
       if (typeof stored.shellUpdatedAt === "string") body.shellUpdatedAt = stored.shellUpdatedAt;

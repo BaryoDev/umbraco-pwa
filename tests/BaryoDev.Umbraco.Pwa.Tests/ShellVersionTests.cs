@@ -225,24 +225,67 @@ public class ShellVersionTests
     public async Task The_service_spread_counts_installed_devices_only()
     {
         var unique = Guid.NewGuid().ToString("N")[..8];
+        var version = unique;
         var service = Service();
-        await service.ReportAsync(Report($"spread-a-{unique}", "feed001", DateTime.UtcNow.AddDays(-2)));
-        await service.ReportAsync(Report($"spread-b-{unique}", "feed001", DateTime.UtcNow.AddDays(-5)));
+        await service.ReportAsync(Report($"spread-a-{unique}", version, DateTime.UtcNow.AddDays(-2)));
+        await service.ReportAsync(Report($"spread-b-{unique}", version, DateTime.UtcNow.AddDays(-5)));
         await service.ReportAsync(new PwaReportRequest
         {
             DeviceId = $"spread-tab-{unique}",
             DisplayMode = "browser",
             Platform = "android",
             Installed = false,
-            ShellVersion = "feed001",
+            ShellVersion = version,
             ShellUpdatedAt = DateTime.UtcNow,
         });
 
-        var before = (await service.GetShellSpreadAsync()).Single(s => s.ShellVersion == "feed001");
+        var share = (await service.GetShellSpreadAsync()).Single(s => s.ShellVersion == version);
 
-        before.Devices.ShouldBeGreaterThanOrEqualTo(2);
-        before.ActivatedAt.ShouldNotBeNull();
+        share.Devices.ShouldBe(2);
+        share.ActivatedAt.ShouldNotBeNull();
+        share.ActivatedAt!.Value.Kind.ShouldBe(DateTimeKind.Utc);
         (await service.GetShellSpreadAsync()).Sum(s => s.Percent).ShouldBeInRange(99.0, 101.0);
+    }
+
+    [Fact]
+    public async Task The_default_spread_uses_the_shell_fields_of_the_installed_rows()
+    {
+        var at = new DateTime(2026, 3, 1, 8, 0, 0, DateTimeKind.Unspecified);
+        IPwaInstallService legacy = new LegacyService(
+        [
+            new PwaInstallModel { DeviceId = "a", ShellVersion = "aaa1111", ShellUpdatedAt = at },
+            new PwaInstallModel { DeviceId = "b", ShellVersion = "aaa1111" },
+            new PwaInstallModel { DeviceId = "c" },
+        ]);
+
+        var spread = await legacy.GetShellSpreadAsync();
+
+        spread.Select(s => s.ShellVersion).ToArray().ShouldBe(new string?[] { "aaa1111", null });
+        spread[0].Devices.ShouldBe(2);
+        spread[0].ActivatedAt!.Value.Kind.ShouldBe(DateTimeKind.Utc);
+    }
+
+    [Fact]
+    public void The_worker_records_activation_only_when_tracking_is_on()
+    {
+        var on = Worker();
+        var off = Worker(o => o.TrackInstalls = false);
+
+        on.ShouldContain("const TRACK = true;");
+        on.ShouldContain("TRACK ? recordActivation()");
+        off.ShouldContain("const TRACK = false;");
+        off.ShouldContain("TRACK ? recordActivation()");
+    }
+
+    private sealed class LegacyService(IReadOnlyList<PwaInstallModel> rows) : IPwaInstallService
+    {
+        public Task ReportAsync(PwaReportRequest report, CancellationToken ct = default) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<PwaInstallModel>> GetAllAsync(bool installedOnly, CancellationToken ct = default) =>
+            Task.FromResult(rows);
+
+        public Task<PwaInstallSummary> GetSummaryAsync(CancellationToken ct = default) =>
+            Task.FromResult(new PwaInstallSummary());
     }
 
     private sealed class StaticOptionsMonitor(PwaOptions value) : IOptionsMonitor<PwaOptions>
