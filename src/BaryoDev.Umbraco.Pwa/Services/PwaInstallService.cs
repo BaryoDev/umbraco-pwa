@@ -109,7 +109,7 @@ internal class PwaInstallService : IPwaInstallService
 
         var sql = scope.SqlContext.Sql().Select<PwaInstallDto>().From<PwaInstallDto>();
         if (installedOnly) sql = sql.Where<PwaInstallDto>(x => x.Installed);
-        sql = sql.OrderBy<PwaInstallDto>(x => x.LastSeenAt).Append("DESC");
+        sql = sql.OrderByDescending<PwaInstallDto>(x => x.LastSeenAt).OrderBy<PwaInstallDto>(x => x.DeviceId);
 
         IReadOnlyList<PwaInstallModel> rows = scope.Database
             .Fetch<PwaInstallDto>(sql)
