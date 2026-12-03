@@ -39,6 +39,15 @@ public class PwaInstallsController : ManagementApiControllerBase
     public async Task<IActionResult> Summary(CancellationToken cancellationToken)
         => Ok(await _installs.GetSummaryAsync(cancellationToken));
 
+    /// <summary>Installs per week, oldest first, including empty weeks. Weeks is clamped to 1..52.</summary>
+    [HttpGet("installs/weekly")]
+    [MapToApiVersion("1.0")]
+    [ProducesResponseType(typeof(IEnumerable<PwaInstallWeek>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> WeeklyInstalls(
+        [FromQuery] int weeks = 12,
+        CancellationToken cancellationToken = default)
+        => Ok(await _installs.GetWeeklyInstallsAsync(Math.Clamp(weeks, 1, 52), cancellationToken));
+
     /// <summary>
     /// Why the site is or is not installable. Browsers enforce these conditions silently, so
     /// without this the only symptom of a broken setup is an install prompt that never appears.
