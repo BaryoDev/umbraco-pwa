@@ -249,7 +249,7 @@ public class DashboardBehaviourTests
         var text = await note.InnerTextAsync();
         text.ShouldContain("Only browsers that offer an install prompt");
         text.ShouldContain("iOS");
-        text.ShouldContain("37 devices");
+        text.ShouldContain("37 tracked devices have no recorded install prompt event");
         (await page.Locator("baryodev-pwa-dashboard .pwa-funnel-installed-only").CountAsync()).ShouldBe(0);
         (await page.Locator("baryodev-pwa-dashboard .pwa-funnel [title], baryodev-pwa-dashboard .pwa-funnel title").CountAsync()).ShouldBe(0);
     }

@@ -50,13 +50,10 @@ public interface IPwaInstallService
     /// The default body keeps implementations written before this member compiling: it counts the
     /// rows from <see cref="GetAllAsync"/>. <see cref="PwaInstallService"/> selects only the funnel columns.
     /// </remarks>
-    async Task<PwaInstallFunnel> GetInstallFunnelAsync(CancellationToken ct = default)
-    {
-        var all = await GetAllAsync(installedOnly: false, ct);
-        var funnel = PwaFunnel.Count(all.Select(r => (r.Platform, r.PromptEligibleAt, r.PromptShownAt, r.PromptOutcome, r.DismissCount)));
-        funnel.Enabled = true;
-        return funnel;
-    }
+    // An implementation written before the funnel cannot know whether TrackInstallFunnel is on, so
+    // it reports the funnel as off rather than counting rows it never recorded.
+    Task<PwaInstallFunnel> GetInstallFunnelAsync(CancellationToken ct = default)
+        => Task.FromResult(new PwaInstallFunnel { Enabled = false });
 
     /// <summary>
     /// Installs per week for the last <paramref name="weeks"/> weeks (clamped to 1..52), oldest first,

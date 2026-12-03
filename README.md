@@ -201,7 +201,8 @@ even if a client sends them. `TrackInstalls: false` still means nothing is recor
 **Browser limit.** Safari and Firefox fire no `beforeinstallprompt`, so eligible and prompted are
 unknowable there, and iOS has no install API at all. The funnel is Chromium-only. Devices that never
 fired the event are left out of the denominator rather than counted as ineligible, and the dashboard
-shows how many tracked devices on other browsers, including every iOS device, were left out.
+shows how many tracked devices have no recorded install prompt event. That count includes every iOS
+device, other browsers, and devices last seen before the funnel was turned on.
 
 **`TrackInstalledOnly`.** That option stores nothing until a device installs, so a dismissal is
 never stored and cannot be counted. With both on, the funnel undercounts dismissals, and the

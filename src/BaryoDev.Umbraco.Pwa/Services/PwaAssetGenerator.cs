@@ -706,7 +706,11 @@ self.addEventListener("fetch", (event) => {
     }
   }
 
+  // The last recorded funnel, so a report still carries a change that localStorage refused.
+  var funnelMemo = null;
+
   function storedFunnel() {
+    if (funnelMemo) return JSON.parse(JSON.stringify(funnelMemo));
     try {
       var rec = JSON.parse(localStorage.getItem(FUNNEL_KEY) || "null");
       return rec && typeof rec === "object" ? rec : {};
@@ -723,6 +727,7 @@ self.addEventListener("fetch", (event) => {
     change(f);
     var after = JSON.stringify(f);
     if (after === before) return;
+    funnelMemo = f;
     try { localStorage.setItem(FUNNEL_KEY, after); } catch (e) {}
     report(false, true);
   }

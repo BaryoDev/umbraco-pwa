@@ -431,7 +431,7 @@ class BaryoDevPwaDashboard extends Base {
     notes.appendChild(
       el(
         "p",
-        `Only browsers that offer an install prompt (Chrome, Edge and other Chromium browsers) are counted. ${left.toLocaleString()} ${left === 1 ? "device on another browser is" : "devices on other browsers are"} left out, including every iOS device.`,
+        `Only browsers that offer an install prompt (Chrome, Edge and other Chromium browsers) are counted. ${left.toLocaleString()} tracked ${left === 1 ? "device has" : "devices have"} no recorded install prompt event and ${left === 1 ? "is" : "are"} left out: every iOS device, other browsers, and devices last seen before the funnel was turned on.`,
         "pwa-detail pwa-funnel-ios",
       ),
     );

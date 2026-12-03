@@ -277,7 +277,7 @@ public class InstallFunnelTests
     }
 
     [Fact]
-    public async Task The_default_funnel_counts_from_the_rows()
+    public async Task The_default_funnel_reports_the_funnel_as_off()
     {
         var at = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         IPwaInstallService legacy = new LegacyService(
@@ -288,9 +288,9 @@ public class InstallFunnelTests
 
         var funnel = await legacy.GetInstallFunnelAsync();
 
-        funnel.Eligible.ShouldBe(1);
-        funnel.Dismissed.ShouldBe(1);
-        funnel.DevicesWithoutPromptApi.ShouldBe(1);
+        funnel.Enabled.ShouldBeFalse();
+        funnel.Eligible.ShouldBe(0);
+        funnel.DevicesWithoutPromptApi.ShouldBe(0);
     }
 
     [Fact]
