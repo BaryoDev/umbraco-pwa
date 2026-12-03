@@ -25,7 +25,7 @@ RUN sh scripts/source-hash.sh > /source-hash
 
 RUN dotnet publish tests/TestSite/TestSite.csproj -c Release -o /app
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:222759b391a1aaf241166672c8f99b2d4ada452e7b5319f3c6e8f265a37b5ad4
+FROM mcr.microsoft.com/dotnet/aspnet:11.0@sha256:529e320c926237e4e65460db697c580d8f83c0c573bb340e6846a7e8d46cb8bf
 WORKDIR /app
 COPY --from=build /app ./
 COPY --from=build /source-hash ./source-hash
