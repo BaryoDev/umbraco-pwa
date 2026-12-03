@@ -45,3 +45,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # The test site targets net10.0, so the images stay on 10.0 until it does.
+    ignore:
+      - dependency-name: "mcr.microsoft.com/dotnet/aspnet"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "mcr.microsoft.com/dotnet/sdk"
+        update-types: ["version-update:semver-major"]
