@@ -86,6 +86,33 @@ public class PwaOptions
     public PwaServiceWorkerOptions ServiceWorker { get; set; } = new();
 
     public PwaInstallPromptOptions InstallPrompt { get; set; } = new();
+
+    public PwaUpdateNoticeOptions UpdateNotice { get; set; } = new();
+}
+
+/// <summary>
+/// The small notice shown when a new version of the site has taken over a page that is already
+/// open. The new service worker activates at once, so the page keeps running old scripts until it
+/// is reloaded. The notice offers that reload and never does it by itself.
+/// </summary>
+/// <remarks>
+/// Never shown on a visitor's first install, and hidden on
+/// <see cref="PwaInstallPromptOptions.HideOnPaths"/>.
+/// </remarks>
+public class PwaUpdateNoticeOptions
+{
+    /// <summary>
+    /// Off by default. Turn it on with <c>UpdateNotice:Enabled</c> set to <c>true</c> in appsettings.
+    /// </summary>
+    public bool Enabled { get; set; }
+
+    public string Message { get; set; } = "A new version is available.";
+
+    /// <summary>The reload button.</summary>
+    public string ButtonText { get; set; } = "Reload";
+
+    /// <summary>The accessible label of the dismiss button. Blank falls back to the default.</summary>
+    public string DismissText { get; set; } = "Dismiss";
 }
 
 /// <summary>
