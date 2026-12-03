@@ -189,6 +189,12 @@ public class PwaManifestOptions
     public List<PwaIcon> Icons { get; set; } = new();
 
     /// <summary>
+    /// Screenshots for the install dialogue. Chrome shows the richer dialogue only when at least
+    /// one has <see cref="PwaScreenshot.FormFactor"/> "narrow". The key is omitted when empty.
+    /// </summary>
+    public List<PwaScreenshot> Screenshots { get; set; } = new();
+
+    /// <summary>
     /// Controls whether launching the app opens a new window or focuses an existing one.
     /// One of "auto", "focus-existing", "navigate-existing" or "navigate-new". An unrecognised
     /// value is ignored and the key is left out of the manifest.
@@ -213,6 +219,25 @@ public class PwaIcon
 
     /// <summary>"any" or "maskable". A maskable icon avoids the white circle on Android.</summary>
     public string? Purpose { get; set; }
+}
+
+public class PwaScreenshot
+{
+    public string Src { get; set; } = string.Empty;
+
+    /// <summary>e.g. "1080x1920".</summary>
+    public string Sizes { get; set; } = string.Empty;
+
+    public string Type { get; set; } = "image/png";
+
+    /// <summary>
+    /// "narrow" or "wide". Anything else is left out of the manifest and the readiness check
+    /// names it.
+    /// </summary>
+    public string? FormFactor { get; set; }
+
+    /// <summary>Accessible description of the screenshot.</summary>
+    public string? Label { get; set; }
 }
 
 public class PwaServiceWorkerOptions

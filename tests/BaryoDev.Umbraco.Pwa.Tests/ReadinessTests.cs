@@ -516,6 +516,42 @@ public class ReadinessTests
     }
 
 
+    private async Task<PwaCheck> ScreenshotCheck(params PwaScreenshot[] shots)
+    {
+        var options = _site.Resolve<IOptionsMonitor<PwaOptions>>().CurrentValue;
+        var original = options.Manifest.Screenshots.ToList();
+
+        try
+        {
+            options.Manifest.Screenshots = [.. shots];
+            return (await Check()).Checks.Single(c => c.Name == "Install screenshots");
+        }
+        finally
+        {
+            options.Manifest.Screenshots = original;
+        }
+    }
+
+    [Fact]
+    public async Task Missing_narrow_screenshot_is_an_advisory_and_never_blocks()
+    {
+        var check = await ScreenshotCheck(
+            new PwaScreenshot { Src = "/w.png", Sizes = "1920x1080", FormFactor = "wide" });
+
+        check.Passed.ShouldBeFalse();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("narrow");
+    }
+
+    [Fact]
+    public async Task A_narrow_screenshot_satisfies_the_screenshots_advisory()
+    {
+        var check = await ScreenshotCheck(
+            new PwaScreenshot { Src = "/n.png", Sizes = "1080x1920", FormFactor = "narrow" });
+
+        check.Passed.ShouldBeTrue();
+    }
+
     [Fact]
     public async Task A_start_url_at_an_empty_site_root_is_reported()
     {
