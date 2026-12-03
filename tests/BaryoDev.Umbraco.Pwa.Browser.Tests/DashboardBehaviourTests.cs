@@ -171,6 +171,54 @@ public class DashboardBehaviourTests
     }
 
     [Fact]
+    public async Task The_shell_spread_renders_one_line_per_version_and_the_unknown_count()
+    {
+        var twentyOneDaysAgo = DateTime.UtcNow.AddDays(-21).ToString("o");
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Shells = new object[]
+            {
+                new { shellVersion = "abc1234", devices = 3, percent = 37.5, activatedAt = twentyOneDaysAgo },
+                new { shellVersion = "<img src=x onerror=window.__xss=1>", devices = 2, percent = 25.0, activatedAt = (string?)null },
+                new { shellVersion = (string?)null, devices = 3, percent = 37.5, activatedAt = (string?)null },
+            },
+        });
+
+        var lines = page.Locator("baryodev-pwa-dashboard .pwa-shells p");
+        await lines.First.WaitForAsync();
+
+        (await lines.CountAsync()).ShouldBe(3);
+        (await lines.Nth(0).InnerTextAsync())
+            .ShouldBe("38% of installed devices are on shell abc1234, activated 21 days ago");
+        (await lines.Nth(1).InnerTextAsync())
+            .ShouldBe("25% of installed devices are on shell <img src=x onerror=window.__xss=1>");
+        (await lines.Nth(2).InnerTextAsync())
+            .ShouldBe("3 installed devices have not reported a shell version.");
+        (await page.Locator("baryodev-pwa-dashboard .pwa-shells img").CountAsync()).ShouldBe(0);
+        (await page.EvaluateAsync<bool>("() => window.__xss === undefined")).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_failed_shells_call_leaves_the_rest_of_the_dashboard_in_place()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            ShellsStatus = 500,
+            Rows = Devices(2),
+            Weekly = new object[] { new { weekStart = "2026-11-23", count = 5 } },
+        });
+
+        var note = page.Locator("baryodev-pwa-dashboard .pwa-shells-unavailable");
+        await note.WaitForAsync();
+
+        (await note.InnerTextAsync()).ShouldContain("Shell versions are unavailable.");
+        (await page.Locator("baryodev-pwa-dashboard tbody tr").CountAsync()).ShouldBe(2);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-stats").CountAsync()).ShouldBe(1);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-chart svg").CountAsync()).ShouldBe(1);
+        (await page.Locator("#retry").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
     public async Task First_page_shows_the_servers_items_and_the_range_line()
     {
         var page = await OpenDashboard(new DashboardResponses { Rows = Devices(5), PageSize = 2 });
@@ -428,7 +476,7 @@ public class DashboardBehaviourTests
             lock (authHeaders)
             {
                 authHeaders.Add(route.Request.Headers.GetValueOrDefault("authorization"));
-                if (authHeaders.Count == 4)
+                if (authHeaders.Count == 5)
                 {
                     allSent.TrySetResult();
                 }
@@ -440,7 +488,7 @@ public class DashboardBehaviourTests
         await page.GotoAsync("/backoffice-preview.html");
         await allSent.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        authHeaders.Count.ShouldBe(4);
+        authHeaders.Count.ShouldBe(5);
         authHeaders.ShouldAllBe(h => h == "Bearer stub-token");
     }
 
@@ -519,13 +567,17 @@ public class DashboardBehaviourTests
                 ? responses.Readiness
                 : url.Contains("/installs/weekly")
                     ? responses.Weekly
-                    : PageOf(responses, url);
+                    : url.Contains("/installs/shells")
+                        ? responses.Shells
+                        : PageOf(responses, url);
 
         await route.FulfillAsync(new()
         {
             Status = url.Contains("/installs/weekly") && responses.WeeklyStatus is int ws
                 ? ws
-                : isPage && responses.PageStatus is int ps ? ps : responses.Status,
+                : url.Contains("/installs/shells") && responses.ShellsStatus is int ss
+                    ? ss
+                    : isPage && responses.PageStatus is int ps ? ps : responses.Status,
             ContentType = "application/json",
             Body = JsonSerializer.Serialize(body, JsonOptions),
         });
@@ -579,6 +631,8 @@ public class DashboardBehaviourTests
     {
         public int Status { get; init; } = 200;
         public int? WeeklyStatus { get; init; }
+        public int? ShellsStatus { get; init; }
+        public object Shells { get; init; } = Array.Empty<object>();
         public object Summary { get; init; } = new
         {
             installed = 0,

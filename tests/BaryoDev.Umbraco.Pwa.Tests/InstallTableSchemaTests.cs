@@ -42,6 +42,8 @@ public class InstallTableSchemaTests
         ("lastSeenAt", "TEXT", true),
         ("installedAt", "TEXT", false),
         ("launchCount", "INTEGER", true),
+        ("shellVersion", "TEXT", false),
+        ("shellUpdatedAt", "TEXT", false),
     ];
 
     private List<(string Name, string Type, bool NotNull)> ActualColumns()

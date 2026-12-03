@@ -39,6 +39,13 @@ public class PwaInstallsController : ManagementApiControllerBase
     public async Task<IActionResult> Summary(CancellationToken cancellationToken)
         => Ok(await _installs.GetSummaryAsync(cancellationToken));
 
+    /// <summary>Installed devices grouped by service worker version, most devices first.</summary>
+    [HttpGet("installs/shells")]
+    [MapToApiVersion("1.0")]
+    [ProducesResponseType(typeof(IEnumerable<PwaShellShare>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> Shells(CancellationToken cancellationToken)
+        => Ok(await _installs.GetShellSpreadAsync(cancellationToken));
+
     /// <summary>Installs per week, oldest first, including empty weeks. Weeks is clamped to 1..52.</summary>
     [HttpGet("installs/weekly")]
     [MapToApiVersion("1.0")]

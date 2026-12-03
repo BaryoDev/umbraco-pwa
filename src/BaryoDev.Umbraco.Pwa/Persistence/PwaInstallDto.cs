@@ -60,4 +60,15 @@ internal class PwaInstallDto
     /// <summary>Counts reported page loads. The column name is kept for compatibility.</summary>
     [Column("launchCount")]
     public int LaunchCount { get; set; }
+
+    /// <summary>Generated hash of the service worker this browser last reported running.</summary>
+    [Column("shellVersion")]
+    [Length(16)]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public string? ShellVersion { get; set; }
+
+    /// <summary>When that worker activated on the browser, UTC.</summary>
+    [Column("shellUpdatedAt")]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public DateTime? ShellUpdatedAt { get; set; }
 }

@@ -336,6 +336,40 @@ public class ClientBehaviourTests
             }
             """);
 
+    [Fact]
+    public async Task A_controlled_page_reports_the_shell_version_its_worker_answers_with()
+    {
+        _site.EnableNetwork();
+        var page = await NewPageAsync(Android);
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await page.WaitForFunctionAsync(
+            "() => navigator.serviceWorker.controller !== null", null, new() { Timeout = 20000 });
+
+        var (body, _) = await ReportFrom(page, () => page.ReloadAsync());
+
+        using var http = new HttpClient();
+        var worker = await http.GetStringAsync(_site.BaseUrl + "/sw.js");
+        var served = System.Text.RegularExpressions.Regex.Match(worker, "const SHELL_VERSION = \"([0-9a-f]+)\";");
+        served.Success.ShouldBeTrue();
+
+        body.GetProperty("shellVersion").GetString().ShouldBe(served.Groups[1].Value);
+        var updatedAt = body.GetProperty("shellUpdatedAt").GetString();
+        updatedAt.ShouldNotBeNullOrWhiteSpace();
+        DateTime.Parse(updatedAt!, null, System.Globalization.DateTimeStyles.AdjustToUniversal)
+            .ShouldBeLessThanOrEqualTo(DateTime.UtcNow.AddMinutes(1));
+    }
+
+    [Fact]
+    public async Task A_page_without_a_controller_omits_the_shell_fields()
+    {
+        var page = await NewPageAsync(Android);
+
+        var (body, _) = await ReportFrom(page, () => page.GotoAsync(LiveSiteFixture.EntryPage));
+
+        body.TryGetProperty("shellVersion", out _).ShouldBeFalse();
+        body.TryGetProperty("shellUpdatedAt", out _).ShouldBeFalse();
+    }
+
     /// <summary>The report the page sends while <paramref name="action"/> runs.</summary>
     private static async Task<(JsonElement Body, int Status)> ReportFrom(IPage page, Func<Task> action)
     {
