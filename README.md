@@ -70,6 +70,7 @@ are the difference between the package working and appearing not to.
 | `UpdateNotice.Enabled` | `true` | Shows a small "reload" notice when a new version takes over an open page. Never on a first install, and hidden on `InstallPrompt.HideOnPaths` |
 | `UpdateNotice.Message` | `A new version is available.` | The notice text |
 | `UpdateNotice.ButtonText` | `Reload` | The button text. The page only reloads when it is clicked |
+| `UpdateNotice.DismissText` | `Dismiss` | The accessible label of the button that closes the notice without reloading. Blank falls back to the default, as for `ButtonText` |
 
 The install prompt waits for an engaged visitor. It shows on their second visit or later, and only
 after they scroll half a page or stay 30 seconds. Set `MinScrollPercent` or `MinSecondsOnPage` to

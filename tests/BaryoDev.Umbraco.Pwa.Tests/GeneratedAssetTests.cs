@@ -578,6 +578,7 @@ public class InstallPromptTests
         source.ShouldContain("var UPDATE_NOTICE = true;");
         source.ShouldContain("var UPDATE_TEXT = \"A new version is available.\";");
         source.ShouldContain("var UPDATE_BUTTON = \"Reload\";");
+        source.ShouldContain("var UPDATE_DISMISS = \"Dismiss\";");
     }
 
     [Fact]
@@ -602,10 +603,12 @@ public class InstallPromptTests
     {
         var options = new PwaOptions();
         options.UpdateNotice.ButtonText = blank;
+        options.UpdateNotice.DismissText = blank;
 
         var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
 
         source.ShouldContain("var UPDATE_BUTTON = \"Reload\";");
+        source.ShouldContain("var UPDATE_DISMISS = \"Dismiss\";");
     }
 
     [Fact]

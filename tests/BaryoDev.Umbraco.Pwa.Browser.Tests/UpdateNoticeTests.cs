@@ -59,6 +59,49 @@ public class UpdateNoticeTests
     }
 
     [Fact]
+    public async Task Dismissing_removes_the_notice_without_reloading()
+    {
+        var page = await ControlledPage(LiveSiteFixture.EntryPage);
+        await page.EvaluateAsync("() => { window.bdStillHere = true; }");
+        await Update(page);
+        await page.Locator(Notice).WaitForAsync(new() { Timeout = 5000 });
+
+        var dismiss = page.Locator($"{Notice} button[aria-label='Dismiss']");
+        (await dismiss.CountAsync()).ShouldBe(1);
+        await dismiss.ClickAsync();
+        await page.WaitForTimeoutAsync(1000);
+
+        (await page.Locator(Notice).CountAsync()).ShouldBe(0);
+        (await page.EvaluateAsync<bool>("() => window.bdStillHere === true")).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task The_notice_does_not_overlap_the_install_banner()
+    {
+        var page = await ControlledPage(LiveSiteFixture.EntryPage);
+        await page.EvaluateAsync(
+            """
+            () => {
+              const event = new Event('beforeinstallprompt', { cancelable: true });
+              event.prompt = () => Promise.resolve();
+              event.userChoice = Promise.resolve({ outcome: 'accepted' });
+              window.dispatchEvent(event);
+            }
+            """);
+        await page.Locator("#bd-pwa-install").WaitForAsync(new() { Timeout = 5000 });
+        await Update(page);
+        await page.Locator(Notice).WaitForAsync(new() { Timeout = 5000 });
+
+        var banner = await page.Locator("#bd-pwa-install").BoundingBoxAsync();
+        var notice = await page.Locator(Notice).BoundingBoxAsync();
+        banner.ShouldNotBeNull();
+        notice.ShouldNotBeNull();
+
+        var apart = notice.Y + notice.Height <= banner.Y || banner.Y + banner.Height <= notice.Y;
+        apart.ShouldBeTrue("the notice and the install banner should not overlap");
+    }
+
+    [Fact]
     public async Task The_notice_never_appears_on_the_first_install()
     {
         _site.EnableNetwork();
@@ -127,6 +170,9 @@ public class UpdateNoticeTests
             "() => navigator.serviceWorker.dispatchEvent(new Event('controllerchange'))");
         await page.WaitForTimeoutAsync(1000);
 
+        // The script ran in both cases, so a zero is the switch and not a script that failed to load.
+        (await page.EvaluateAsync<string?>("() => localStorage.getItem('bd_pwa_device')"))
+            .ShouldNotBeNullOrWhiteSpace();
         (await page.Locator(Notice).CountAsync()).ShouldBe(expected);
     }
 

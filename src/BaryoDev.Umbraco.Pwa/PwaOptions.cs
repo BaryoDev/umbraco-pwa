@@ -108,6 +108,9 @@ public class PwaUpdateNoticeOptions
 
     /// <summary>The reload button.</summary>
     public string ButtonText { get; set; } = "Reload";
+
+    /// <summary>The accessible label of the dismiss button. Blank falls back to the default.</summary>
+    public string DismissText { get; set; } = "Dismiss";
 }
 
 /// <summary>
