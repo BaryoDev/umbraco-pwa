@@ -571,6 +571,31 @@ public class InstallPromptTests
     }
 
     [Fact]
+    public async Task The_update_notice_is_on_with_default_text()
+    {
+        var source = await Client();
+
+        source.ShouldContain("var UPDATE_NOTICE = true;");
+        source.ShouldContain("var UPDATE_TEXT = \"A new version is available.\";");
+        source.ShouldContain("var UPDATE_BUTTON = \"Reload\";");
+    }
+
+    [Fact]
+    public void The_update_notice_options_reach_the_script_and_text_is_encoded()
+    {
+        var options = new PwaOptions();
+        options.UpdateNotice.Enabled = false;
+        options.UpdateNotice.Message = "Neue Version \"bereit\"";
+        options.UpdateNotice.ButtonText = "Neu laden";
+
+        var source = new PwaAssetGenerator(new FixedOptions(options)).Client();
+
+        source.ShouldContain("var UPDATE_NOTICE = false;");
+        source.ShouldContain("var UPDATE_TEXT = \"Neue Version \\\"bereit\\\"\";");
+        source.ShouldContain("var UPDATE_BUTTON = \"Neu laden\";");
+    }
+
+    [Fact]
     public async Task The_prompt_never_shows_to_someone_who_already_installed()
     {
         var source = await Client();
