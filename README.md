@@ -85,12 +85,22 @@ is left out of the manifest, and the readiness check (advisory, never blocking) 
 | `UpdateNotice.Message` | `A new version is available.` | The notice text |
 | `UpdateNotice.ButtonText` | `Reload` | The button text. The page only reloads when it is clicked |
 | `UpdateNotice.DismissText` | `Dismiss` | The accessible label of the button that closes the notice without reloading. Blank falls back to the default, as for `ButtonText` |
+| `OfflineNotice.Enabled` | `false` | Off by default. Set to `true` to show a small notice while the visitor's browser is offline, including when a page loads offline. It goes away when the connection returns, can be dismissed, and is hidden on `InstallPrompt.HideOnPaths` |
+| `OfflineNotice.Message` | `You are offline. Some pages may not load until the connection is back.` | The notice text. Blank falls back to the default |
+| `OfflineNotice.DismissText` | `Dismiss` | The accessible label of the button that closes the notice. Blank falls back to the default |
 
 To turn the update notice on and set its texts:
 
 ```json
 "UpdateNotice": {
   "Enabled": true, "Message": "A new version is ready.", "ButtonText": "Reload now" }
+```
+
+To turn the offline notice on:
+
+```json
+"OfflineNotice": {
+  "Enabled": true, "Message": "You are offline." }
 ```
 
 The install prompt waits for an engaged visitor. It shows on their second visit or later, and only
