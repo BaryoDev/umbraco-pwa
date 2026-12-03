@@ -178,6 +178,12 @@ One row per browser, keyed by an id the browser generates for itself:
 
 platform, display mode, whether it has ever run installed, first and last seen, and a count of page loads (the stored field is still called `launchCount`).
 
+It also records which service worker version the device runs (`shellVersion`) and when that worker
+activated on the device (`shellUpdatedAt`), so a device stuck on an old shell shows up on the
+dashboard. The version is a short hash the package generates from the worker's own text, so it
+changes whenever the worker does and is never something you set or have to remember. A page with no
+controlling worker sends neither field, and nothing is sent or stored when `TrackInstalls` is off.
+
 **No IP address, no user agent string, no visitor identity.** The table answers "how many people
 installed this, on what" without becoming a record of who visited.
 
@@ -188,6 +194,7 @@ installed this, on what" without becoming a record of who visited.
 | `POST` | `/umbraco/pwa/api/report` | anonymous, by necessity |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/summary` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs` | Settings section |
+| `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/shells` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/readiness` | Settings section |
 | `GET` | `/manifest.webmanifest`, `/sw.js`, `/baryodev-pwa.js` | anonymous |
 

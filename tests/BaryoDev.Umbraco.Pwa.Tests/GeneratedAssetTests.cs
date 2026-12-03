@@ -491,8 +491,11 @@ public class GeneratedAssetTests
 
         // Every other raw write is the helper's own, and the helper is only ever handed a
         // response by the guarded call sites counted above.
-        lines.Count(l => l.Contains("c.put(")).ShouldBe(2);
+        // The third raw write is the activation record, a response the worker builds itself
+        // rather than one from the network, so there is nothing to guard.
+        lines.Count(l => l.Contains("c.put(")).ShouldBe(3);
         lines.Count(l => l.Contains("c.put(req, resp)")).ShouldBe(1);
+        lines.Count(l => l.Contains("c.put(META_KEY, new Response(")).ShouldBe(1);
 
         // addAll stores whatever it receives, so it cannot be guarded. The call form, not the
         // word, because the generator explains in a comment why it does not use it.

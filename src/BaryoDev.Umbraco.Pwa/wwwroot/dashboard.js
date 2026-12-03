@@ -20,6 +20,8 @@ class BaryoDevPwaDashboard extends Base {
   #rows = [];
   #weekly = [];
   #weeklyFailed = false;
+  #shells = [];
+  #shellsFailed = false;
   #state = "loading"; // loading | ready | error
   #error = "";
   #installedOnly = false;
@@ -42,13 +44,16 @@ class BaryoDevPwaDashboard extends Base {
     this.#render();
 
     try {
-      const [summary, readiness, page, weekly] = await Promise.all([
+      const [summary, readiness, page, weekly, shells] = await Promise.all([
         this.#get(`${API}/summary`),
         this.#get(`${API}/readiness`),
         this.#fetchPage(this.#skip),
         this.#get(`${API}/installs/weekly?weeks=12`).catch(() => null),
+        this.#get(`${API}/installs/shells`).catch(() => null),
       ]);
       if (request !== this.#pageRequest) return;
+      this.#shellsFailed = !Array.isArray(shells);
+      this.#shells = this.#shellsFailed ? [] : shells;
       this.#weeklyFailed = !Array.isArray(weekly);
       this.#weekly = this.#weeklyFailed ? [] : weekly;
       this.#summary = summary;
@@ -217,6 +222,12 @@ class BaryoDevPwaDashboard extends Base {
         .pwa-chart .bar { fill: var(--uui-color-interactive, #3544b1); }
         .pwa-chart .base { stroke: var(--uui-color-border, #d8d7d9); stroke-width: 1; }
         .pwa-chart .lbl { fill: var(--uui-color-text-alt, #68676b); font-size: 10px; }
+        .pwa-shells h3 {
+          margin: 0 0 4px; font-size: 12px; font-weight: 700;
+          letter-spacing: .06em; text-transform: uppercase;
+          color: var(--uui-color-text-alt, #68676b);
+        }
+        .pwa-shells p { margin: 2px 0; }
         .pwa-empty { padding: 32px 0; color: var(--uui-color-text-alt, #68676b); max-width: 60ch; }
       </style>
 
@@ -224,6 +235,8 @@ class BaryoDevPwaDashboard extends Base {
         <div class="pwa-grid">${this.#body()}</div>
       </uui-box>
     `;
+
+    this.#fillShells();
 
     const toggle = this.querySelector("#installed-only");
     if (toggle) toggle.addEventListener("change", this.#onToggleInstalled);
@@ -274,6 +287,8 @@ class BaryoDevPwaDashboard extends Base {
         )}
       </div>
 
+      <div class="pwa-shells"></div>
+
       ${this.#readinessPanel()}
 
       ${this.#chart()}
@@ -286,6 +301,45 @@ class BaryoDevPwaDashboard extends Base {
 
       ${this.#table()}
     `;
+  }
+
+  // Which service worker version the installed devices run. Built with textContent only, so a
+  // stored value can never become markup. A failed call leaves a note and nothing else.
+  #fillShells() {
+    const box = this.querySelector(".pwa-shells");
+    if (!box || this.#state !== "ready") return;
+
+    const line = (text, cls) => {
+      const p = document.createElement("p");
+      p.className = `pwa-detail ${cls || ""}`.trim();
+      p.textContent = text;
+      box.appendChild(p);
+    };
+
+    if (this.#shellsFailed) {
+      box.classList.add("pwa-shells-unavailable");
+      line("Shell versions are unavailable.");
+      return;
+    }
+    if (!this.#shells.length) return;
+
+    const title = document.createElement("h3");
+    title.textContent = "Shell versions";
+    box.appendChild(title);
+
+    for (const s of this.#shells) {
+      const devices = Number(s.devices) || 0;
+      if (s.shellVersion == null) {
+        line(`${devices} installed ${devices === 1 ? "device has" : "devices have"} not reported a shell version.`, "pwa-shell-unknown");
+        continue;
+      }
+      const pct = Math.round(Number(s.percent) || 0);
+      const age = daysAgo(s.activatedAt);
+      line(
+        `${pct}% of installed devices are on shell ${s.shellVersion}${age ? `, activated ${age}` : ""}`,
+        "pwa-shell",
+      );
+    }
   }
 
   // Browsers enforce installability silently. A site can look completely fine and simply never
@@ -450,6 +504,15 @@ function stat(label, value, sub) {
 // full invites treating it as an identity. A prefix is enough to tell two rows apart.
 function shortId(id) {
   return id && id.length > 12 ? `${id.slice(0, 12)}...` : id || "";
+}
+
+function daysAgo(value) {
+  if (!value) return "";
+  const t = new Date(value).getTime();
+  if (Number.isNaN(t)) return "";
+  const days = Math.max(0, Math.floor((Date.now() - t) / 86400000));
+  if (days === 0) return "today";
+  return days === 1 ? "1 day ago" : `${days} days ago`;
 }
 
 function formatDate(value) {

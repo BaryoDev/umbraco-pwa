@@ -34,6 +34,10 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaReadiness), 200)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Readiness(System.Threading.CancellationToken cancellationToken) { }
         [Asp.Versioning.MapToApiVersion("1.0")]
+        [Microsoft.AspNetCore.Mvc.HttpGet("installs/shells")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(System.Collections.Generic.IEnumerable<BaryoDev.Umbraco.Pwa.Models.PwaShellShare>), 200)]
+        public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Shells(System.Threading.CancellationToken cancellationToken) { }
+        [Asp.Versioning.MapToApiVersion("1.0")]
         [Microsoft.AspNetCore.Mvc.HttpGet("summary")]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaInstallSummary), 200)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Summary(System.Threading.CancellationToken cancellationToken) { }
@@ -76,6 +80,8 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public System.DateTime LastSeenAt { get; set; }
         public int LaunchCount { get; set; }
         public string? Platform { get; set; }
+        public System.DateTime? ShellUpdatedAt { get; set; }
+        public string? ShellVersion { get; set; }
     }
     public class PwaInstallPage
     {
@@ -112,6 +118,16 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public string DisplayMode { get; set; }
         public bool Installed { get; set; }
         public string? Platform { get; set; }
+        public System.DateTime? ShellUpdatedAt { get; set; }
+        public string? ShellVersion { get; set; }
+    }
+    public class PwaShellShare
+    {
+        public PwaShellShare() { }
+        public System.DateTime? ActivatedAt { get; set; }
+        public int Devices { get; set; }
+        public double Percent { get; set; }
+        public string? ShellVersion { get; set; }
     }
 }
 namespace BaryoDev.Umbraco.Pwa
@@ -232,6 +248,7 @@ namespace BaryoDev.Umbraco.Pwa.Services
     {
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaInstallModel>> GetAllAsync(bool installedOnly, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, System.Threading.CancellationToken ct = default);
+        System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaShellShare>> GetShellSpreadAsync(System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallSummary> GetSummaryAsync(System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaInstallWeek>> GetWeeklyInstallsAsync(int weeks = 12, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task ReportAsync(BaryoDev.Umbraco.Pwa.Models.PwaReportRequest report, System.Threading.CancellationToken ct = default);

@@ -28,6 +28,21 @@ public interface IPwaInstallService
     Task<PwaInstallSummary> GetSummaryAsync(CancellationToken ct = default);
 
     /// <summary>
+    /// Installed devices grouped by the service worker version they last reported, most devices
+    /// first. Devices that never reported one are grouped under a null version.
+    /// </summary>
+    /// <remarks>
+    /// The default body keeps implementations written before this member compiling: it groups the
+    /// installed rows from <see cref="GetAllAsync"/> by their shell version and activation time.
+    /// <see cref="PwaInstallService"/> selects only those two columns.
+    /// </remarks>
+    async Task<IReadOnlyList<PwaShellShare>> GetShellSpreadAsync(CancellationToken ct = default)
+    {
+        var all = await GetAllAsync(installedOnly: true, ct);
+        return PwaShellSpread.Group(all.Select(d => (d.ShellVersion, PwaShellSpread.ToUtc(d.ShellUpdatedAt))));
+    }
+
+    /// <summary>
     /// Installs per week for the last <paramref name="weeks"/> weeks (clamped to 1..52), oldest first,
     /// including weeks with no installs. Weeks start on Monday at 00:00 UTC.
     /// </summary>
@@ -40,6 +55,38 @@ public interface IPwaInstallService
     {
         var all = await GetAllAsync(installedOnly: true, ct);
         return PwaInstallWeeks.Bucket(all.Where(r => r.InstalledAt.HasValue).Select(r => r.InstalledAt!.Value), weeks, DateTime.UtcNow);
+    }
+}
+
+internal static class PwaShellSpread
+{
+    /// <summary>Stored times are UTC. A value read back as Unspecified is treated as UTC, as the write path does.</summary>
+    public static DateTime? ToUtc(DateTime? value)
+    {
+        if (value is null) return null;
+        return value.Value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)
+            : value.Value.ToUniversalTime();
+    }
+
+    public static IReadOnlyList<PwaShellShare> Group(IEnumerable<(string? Version, DateTime? UpdatedAt)> devices)
+    {
+        var list = devices.ToList();
+        if (list.Count == 0) return [];
+
+        return list
+            .GroupBy(d => d.Version)
+            .Select(g => new PwaShellShare
+            {
+                ShellVersion = g.Key,
+                Devices = g.Count(),
+                Percent = Math.Round(g.Count() * 100.0 / list.Count, 1),
+                ActivatedAt = g.Where(d => d.UpdatedAt.HasValue).Select(d => d.UpdatedAt).Min(),
+            })
+            .OrderByDescending(s => s.Devices)
+            .ThenBy(s => s.ShellVersion is null)
+            .ThenBy(s => s.ShellVersion, StringComparer.Ordinal)
+            .ToList();
     }
 }
 
@@ -104,6 +151,9 @@ internal class PwaInstallService : IPwaInstallService
         // halves load-bearing while only one of them existed for this field.
         if (!IsWellFormedDeviceId(deviceId)) return;
 
+        var shellVersion = ShellVersion(report.ShellVersion);
+        var shellUpdatedAt = shellVersion is null ? null : ShellUpdatedAt(report.ShellUpdatedAt);
+
         var displayMode = KnownDisplayModes.Contains(report.DisplayMode) ? report.DisplayMode : "browser";
         // A browser in F11 full screen also reports "fullscreen", so it only counts when the
         // manifest asks for it, as the client script does.
@@ -133,13 +183,19 @@ internal class PwaInstallService : IPwaInstallService
                 LastSeenAt = now,
                 InstalledAt = installed ? now : null,
                 LaunchCount = 1,
+                ShellVersion = shellVersion,
+                ShellUpdatedAt = shellUpdatedAt,
             },
             "SET displayMode = @displayMode, platform = @platform, " +
             "lastSeenAt = @now, launchCount = launchCount + 1, " +
+            "shellVersion = COALESCE(@shellVersion, shellVersion), " +
+            "shellUpdatedAt = CASE WHEN @shellVersion IS NULL THEN shellUpdatedAt " +
+            "WHEN @shellUpdatedAt IS NULL AND shellVersion = @shellVersion THEN shellUpdatedAt " +
+            "ELSE @shellUpdatedAt END, " +
             "installed = CASE WHEN @installed = 1 THEN 1 ELSE installed END, " +
             "installedAt = CASE WHEN @installed = 1 AND installed = 0 THEN @now ELSE installedAt END " +
             "WHERE deviceId = @deviceId",
-            new { displayMode, platform = Platform(report.Platform), now, installed, deviceId });
+            new { displayMode, platform = Platform(report.Platform), now, installed, deviceId, shellVersion, shellUpdatedAt });
 
         scope.Complete();
     }
@@ -224,6 +280,20 @@ internal class PwaInstallService : IPwaInstallService
         });
     }
 
+    public Task<IReadOnlyList<PwaShellShare>> GetShellSpreadAsync(CancellationToken ct = default)
+    {
+        using var scope = _scopeProvider.CreateScope(autoComplete: true);
+        var sql = scope.SqlContext.Sql()
+            .Select<PwaInstallDto>(x => x.ShellVersion, x => x.ShellUpdatedAt)
+            .From<PwaInstallDto>()
+            .Where<PwaInstallDto>(x => x.Installed);
+
+        var devices = scope.Database.Fetch<PwaInstallDto>(sql)
+            .Select(d => (d.ShellVersion, PwaShellSpread.ToUtc(d.ShellUpdatedAt)));
+
+        return Task.FromResult(PwaShellSpread.Group(devices));
+    }
+
     public Task<IReadOnlyList<PwaInstallWeek>> GetWeeklyInstallsAsync(int weeks = 12, CancellationToken ct = default)
     {
         var now = DateTime.UtcNow;
@@ -252,7 +322,29 @@ internal class PwaInstallService : IPwaInstallService
         LastSeenAt = dto.LastSeenAt,
         InstalledAt = dto.InstalledAt,
         LaunchCount = dto.LaunchCount,
+        ShellVersion = dto.ShellVersion,
+        ShellUpdatedAt = dto.ShellUpdatedAt,
     };
+
+    /// <summary>Hex only, up to 16 characters. Anything else is dropped rather than rewritten.</summary>
+    internal static string? ShellVersion(string? value)
+    {
+        var v = value?.Trim();
+        if (string.IsNullOrEmpty(v) || v.Length > 16 || !v.All(char.IsAsciiHexDigit)) return null;
+        return v.ToLowerInvariant();
+    }
+
+    /// <summary>A UTC time that is not in the future and not absurdly old, else null.</summary>
+    internal static DateTime? ShellUpdatedAt(DateTime? value)
+    {
+        if (value is null) return null;
+        var utc = value.Value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)
+            : value.Value.ToUniversalTime();
+        return utc > DateTime.UtcNow.AddDays(1) || utc < new DateTime(2015, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+            ? null
+            : utc;
+    }
 
     private static string Platform(string? value)
     {

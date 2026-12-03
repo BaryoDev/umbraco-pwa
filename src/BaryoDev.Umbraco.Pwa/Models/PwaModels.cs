@@ -18,6 +18,27 @@ public class PwaReportRequest
 
     /// <summary>True when running as an installed app.</summary>
     public bool Installed { get; set; }
+
+    /// <summary>Generated hash of the service worker the page is controlled by, when known.</summary>
+    public string? ShellVersion { get; set; }
+
+    /// <summary>When that worker activated on this browser, UTC, when known.</summary>
+    public DateTime? ShellUpdatedAt { get; set; }
+}
+
+/// <summary>How many installed devices run one service worker version.</summary>
+public class PwaShellShare
+{
+    /// <summary>The worker's generated hash, or null for devices that have not reported one.</summary>
+    public string? ShellVersion { get; set; }
+
+    public int Devices { get; set; }
+
+    /// <summary>Share of installed devices, 0 to 100, rounded to one decimal.</summary>
+    public double Percent { get; set; }
+
+    /// <summary>The earliest activation time reported for this version. Null when none was.</summary>
+    public DateTime? ActivatedAt { get; set; }
 }
 
 /// <summary>One tracked browser, as shown in the backoffice dashboard.</summary>
@@ -34,6 +55,12 @@ public class PwaInstallModel
     /// How many page loads have reported for this browser. The name is kept for compatibility.
     /// </summary>
     public int LaunchCount { get; set; }
+
+    /// <summary>The service worker version last reported by this browser, if any.</summary>
+    public string? ShellVersion { get; set; }
+
+    /// <summary>When that worker activated on this browser, UTC, if reported.</summary>
+    public DateTime? ShellUpdatedAt { get; set; }
 }
 
 /// <summary>One page of tracked browsers, most recently seen first.</summary>

@@ -15,9 +15,36 @@ internal class PwaMigrationPlan : MigrationPlan
     // This is the state a site reaches after the first step, which is a different thing.
     public new const string InitialState = "baryodev-pwa-init";
 
+    public const string ShellVersionState = "baryodev-pwa-shell-version";
+
     public PwaMigrationPlan() : base("BaryoDevPwa")
     {
-        From(string.Empty).To<AddPwaInstallTable>(InitialState);
+        From(string.Empty)
+            .To<AddPwaInstallTable>(InitialState)
+            .To<AddShellVersionColumns>(ShellVersionState);
+    }
+}
+
+internal class AddShellVersionColumns : AsyncMigrationBase
+{
+    public AddShellVersionColumns(IMigrationContext context) : base(context)
+    {
+    }
+
+    protected override Task MigrateAsync()
+    {
+        // A fresh site gets these from the table step, which is built from the current DTO.
+        if (!ColumnExists(PwaInstallDto.TableName, "shellVersion"))
+        {
+            Create.Column("shellVersion").OnTable(PwaInstallDto.TableName).AsString(16).Nullable().Do();
+        }
+
+        if (!ColumnExists(PwaInstallDto.TableName, "shellUpdatedAt"))
+        {
+            Create.Column("shellUpdatedAt").OnTable(PwaInstallDto.TableName).AsDateTime().Nullable().Do();
+        }
+
+        return Task.CompletedTask;
     }
 }
 

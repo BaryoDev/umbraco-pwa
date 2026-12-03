@@ -336,6 +336,78 @@ public class ClientBehaviourTests
             }
             """);
 
+    [Fact]
+    public async Task The_next_launch_reports_the_shell_version_the_first_controlled_load_stored()
+    {
+        _site.EnableNetwork();
+        var page = await NewPageAsync(Android);
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await page.WaitForFunctionAsync(
+            "() => navigator.serviceWorker.controller !== null", null, new() { Timeout = 20000 });
+
+        // First controlled load: its own report predates the answer, which it stores.
+        await page.ReloadAsync();
+        await page.WaitForFunctionAsync(
+            "() => localStorage.getItem('bd_pwa_shell') !== null", null, new() { Timeout = 10000 });
+
+        var (body, _) = await ReportFrom(page, () => page.ReloadAsync());
+
+        using var http = new HttpClient();
+        var worker = await http.GetStringAsync(_site.BaseUrl + "/sw.js");
+        var served = System.Text.RegularExpressions.Regex.Match(worker, "const SHELL_VERSION = \"([0-9a-f]+)\";");
+        served.Success.ShouldBeTrue();
+
+        body.GetProperty("shellVersion").GetString().ShouldBe(served.Groups[1].Value);
+        var updatedAt = body.GetProperty("shellUpdatedAt").GetString();
+        updatedAt.ShouldNotBeNullOrWhiteSpace();
+        DateTime.Parse(updatedAt!, null, System.Globalization.DateTimeStyles.AdjustToUniversal)
+            .ShouldBeLessThanOrEqualTo(DateTime.UtcNow.AddMinutes(1));
+    }
+
+    [Fact]
+    public async Task A_page_whose_worker_never_answers_still_reports_at_once()
+    {
+        _site.EnableNetwork();
+        var page = await NewPageAsync(Android);
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await page.WaitForFunctionAsync(
+            "() => navigator.serviceWorker.controller !== null", null, new() { Timeout = 20000 });
+
+        // The worker swallows the question and timers never fire, so a report that waited for the
+        // answer or its timeout would never be sent.
+        await page.AddInitScriptAsync(
+            "ServiceWorker.prototype.postMessage = function () {}; window.setTimeout = function () { return 0; };");
+
+        var (body, status) = await ReportFrom(page, () => page.ReloadAsync());
+
+        status.ShouldBe(202);
+        body.GetProperty("deviceId").GetString().ShouldNotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public async Task A_page_without_a_controller_omits_the_shell_fields()
+    {
+        var page = await NewPageAsync(Android);
+
+        var (body, _) = await ReportFrom(page, () => page.GotoAsync(LiveSiteFixture.EntryPage));
+
+        body.TryGetProperty("shellVersion", out _).ShouldBeFalse();
+        body.TryGetProperty("shellUpdatedAt", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task An_uncontrolled_page_with_a_stored_shell_omits_the_shell_fields()
+    {
+        var page = await NewPageAsync(Android);
+        await page.AddInitScriptAsync(
+            "localStorage.setItem('bd_pwa_shell', JSON.stringify({ shellVersion: 'abc1234', shellUpdatedAt: '2026-01-01T00:00:00.000Z' }));");
+
+        var (body, _) = await ReportFrom(page, () => page.GotoAsync(LiveSiteFixture.EntryPage));
+
+        body.TryGetProperty("shellVersion", out _).ShouldBeFalse();
+        body.TryGetProperty("shellUpdatedAt", out _).ShouldBeFalse();
+    }
+
     /// <summary>The report the page sends while <paramref name="action"/> runs.</summary>
     private static async Task<(JsonElement Body, int Status)> ReportFrom(IPage page, Func<Task> action)
     {
