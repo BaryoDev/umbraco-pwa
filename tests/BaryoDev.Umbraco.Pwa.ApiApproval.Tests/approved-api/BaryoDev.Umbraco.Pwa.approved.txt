@@ -26,8 +26,8 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Installs([Microsoft.AspNetCore.Mvc.FromQuery] bool installedOnly = false, System.Threading.CancellationToken cancellationToken = default) { }
         [Asp.Versioning.MapToApiVersion("1.0")]
         [Microsoft.AspNetCore.Mvc.HttpGet("installs/page")]
-        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaInstallPage), 200)]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(400)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaInstallPage), 200)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> InstallsPage([Microsoft.AspNetCore.Mvc.FromQuery] int skip = 0, [Microsoft.AspNetCore.Mvc.FromQuery] int take = 50, [Microsoft.AspNetCore.Mvc.FromQuery] bool installedOnly = false, System.Threading.CancellationToken cancellationToken = default) { }
         [Asp.Versioning.MapToApiVersion("1.0")]
         [Microsoft.AspNetCore.Mvc.HttpGet("readiness")]
