@@ -231,7 +231,7 @@ public class DashboardBehaviourTests
                 prompted = 200,
                 dismissed = 150,
                 accepted = 20,
-                platformsWithoutPromptApi = 37,
+                devicesWithoutPromptApi = 37,
             },
         });
 
@@ -247,9 +247,9 @@ public class DashboardBehaviourTests
         var note = page.Locator("baryodev-pwa-dashboard .pwa-funnel-ios");
         (await note.IsVisibleAsync()).ShouldBeTrue();
         var text = await note.InnerTextAsync();
-        text.ShouldContain("Chromium-only");
+        text.ShouldContain("Only browsers that offer an install prompt");
         text.ShouldContain("iOS");
-        text.ShouldContain("37");
+        text.ShouldContain("37 devices");
         (await page.Locator("baryodev-pwa-dashboard .pwa-funnel-installed-only").CountAsync()).ShouldBe(0);
         (await page.Locator("baryodev-pwa-dashboard .pwa-funnel [title], baryodev-pwa-dashboard .pwa-funnel title").CountAsync()).ShouldBe(0);
     }
@@ -259,7 +259,7 @@ public class DashboardBehaviourTests
     {
         var page = await OpenDashboard(new DashboardResponses
         {
-            Funnel = new { enabled = true, installedOnly = true, eligible = 1, prompted = 1, dismissed = 0, accepted = 1, platformsWithoutPromptApi = 0 },
+            Funnel = new { enabled = true, installedOnly = true, eligible = 1, prompted = 1, dismissed = 0, accepted = 1, devicesWithoutPromptApi = 0 },
         });
 
         var note = page.Locator("baryodev-pwa-dashboard .pwa-funnel-installed-only");
@@ -728,7 +728,7 @@ public class DashboardBehaviourTests
             prompted = 0,
             dismissed = 0,
             accepted = 0,
-            platformsWithoutPromptApi = 0,
+            devicesWithoutPromptApi = 0,
         };
         public object Summary { get; init; } = new
         {
