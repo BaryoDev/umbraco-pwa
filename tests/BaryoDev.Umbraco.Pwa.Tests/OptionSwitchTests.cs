@@ -126,6 +126,44 @@ public class OptionSwitchTests
         rows.ShouldContain(x => x.DeviceId == id && x.Installed);
     }
 
+    [Fact]
+    public async Task A_fullscreen_report_with_installed_true_is_stored_as_installed()
+    {
+        var id = $"fullscreen-flag-{Guid.NewGuid():N}";
+        var service = new PwaInstallService(
+            _site.Resolve<IScopeProvider>(),
+            new StaticOptionsMonitor(new PwaOptions()));
+
+        await service.ReportAsync(new PwaReportRequest
+        {
+            DeviceId = id, DisplayMode = "fullscreen", Platform = "windows", Installed = true,
+        });
+
+        var rows = await _site.Resolve<IPwaInstallService>().GetAllAsync(false);
+        rows.ShouldContain(x => x.DeviceId == id && x.Installed);
+    }
+
+    [Fact]
+    public async Task An_installed_device_stays_installed_after_a_later_fullscreen_report()
+    {
+        var id = $"fullscreen-sticky-{Guid.NewGuid():N}";
+        var service = new PwaInstallService(
+            _site.Resolve<IScopeProvider>(),
+            new StaticOptionsMonitor(new PwaOptions()));
+
+        await service.ReportAsync(new PwaReportRequest
+        {
+            DeviceId = id, DisplayMode = "standalone", Platform = "windows", Installed = true,
+        });
+        await service.ReportAsync(new PwaReportRequest
+        {
+            DeviceId = id, DisplayMode = "fullscreen", Platform = "windows", Installed = false,
+        });
+
+        var rows = await _site.Resolve<IPwaInstallService>().GetAllAsync(false);
+        rows.ShouldContain(x => x.DeviceId == id && x.Installed);
+    }
+
     private sealed class StaticOptionsMonitor(PwaOptions value) : IOptionsMonitor<PwaOptions>
     {
         public PwaOptions CurrentValue { get; } = value;
