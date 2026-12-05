@@ -42,6 +42,15 @@ public class PwaReportRequest
     /// the launch count and the launch fields alone.
     /// </summary>
     public bool FunnelOnly { get; set; }
+
+    /// <summary>Month the offline counters cover, yyyy-MM (UTC). Only read with TrackOfflineUse on.</summary>
+    public string? OfflineMonth { get; set; }
+
+    /// <summary>Navigations answered from the cache because the network failed, in that month.</summary>
+    public int? OfflineLaunches { get; set; }
+
+    /// <summary>Requests answered from the cache without reaching the origin, in that month.</summary>
+    public int? CacheServedCount { get; set; }
 }
 
 /// <summary>How many installed devices run one service worker version.</summary>
@@ -84,6 +93,9 @@ public class PwaInstallModel
     public DateTime? PromptShownAt { get; set; }
     public string? PromptOutcome { get; set; }
     public int? DismissCount { get; set; }
+    public string? OfflineMonth { get; set; }
+    public int? OfflineLaunches { get; set; }
+    public int? CacheServedCount { get; set; }
 }
 
 /// <summary>One page of tracked browsers, most recently seen first.</summary>
@@ -154,6 +166,32 @@ public class PwaInstallFunnel
 
     /// <summary>Tracked devices that never fired beforeinstallprompt, on any platform, including every iOS device.</summary>
     public int DevicesWithoutPromptApi { get; set; }
+}
+
+/// <summary>Offline use for one calendar month, totalled over the devices that reported that month.</summary>
+public class PwaOfflineUse
+{
+    /// <summary>False when TrackOfflineUse (or TrackInstalls) is off.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>The month, yyyy-MM (UTC).</summary>
+    public string Month { get; set; } = string.Empty;
+
+    public long OfflineLaunches { get; set; }
+    public long CacheServed { get; set; }
+
+    /// <summary>Devices that reported counters for this month.</summary>
+    public int Devices { get; set; }
+
+    public List<PwaOfflinePlatform> ByPlatform { get; set; } = new();
+}
+
+/// <summary>Offline use for one platform in one month.</summary>
+public class PwaOfflinePlatform
+{
+    public string Platform { get; set; } = string.Empty;
+    public long OfflineLaunches { get; set; }
+    public long CacheServed { get; set; }
 }
 
 /// <summary>

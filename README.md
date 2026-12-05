@@ -99,6 +99,7 @@ use the folder of the start url.
 | `TrackInstalls` | `true` | Off leaves the app behaviour and collects nothing |
 | `TrackInstalledOnly` | `false` | On stores nothing until someone actually installs |
 | `TrackInstallFunnel` | `false` | On also records the install funnel (see below). Off sends and stores none of it |
+| `TrackOfflineUse` | `false` | On also counts offline launches and cache-served requests per month (see below). Off counts, sends and stores none of it |
 | `RetentionDays` | `0` | Zero keeps rows forever. Recommended: `400`, which deletes rows not seen for 400 days |
 | `ServeAssets` | `true` | Off if the site already ships its own `sw.js` |
 | `ServiceWorker.Version` | assembly version | Change per deploy to purge stale cached assets |
@@ -208,6 +209,34 @@ device, other browsers, and devices last seen before the funnel was turned on.
 never stored and cannot be counted. With both on, the funnel undercounts dismissals, and the
 dashboard says so.
 
+### Offline use (opt-in)
+
+With `TrackOfflineUse` set to `true` the service worker counts two numbers, and the same row holds
+them for the latest month a device reported:
+
+- `offlineLaunches`: navigations answered from the cache because the network failed
+- `cacheServedCount`: requests of any kind answered from the cache without reaching the origin
+  (offline navigations are in both)
+
+The counters are per calendar month in UTC and restart at zero when the month changes. The worker
+keeps them in memory and writes them to its own cache after a short pause, so they survive a worker
+restart. The page sends the last values the worker gave it with the next report, like the shell
+version. On the server a report for the same month keeps the larger values, a newer month replaces
+them and an older month is ignored. The dashboard shows this month's totals and the split by platform.
+
+**No URLs, no paths, no per-request data.** Only the month and the two numbers are stored or sent.
+
+A cache-served request counts only when the network could not be reached; a cached file that was
+refreshed from the origin at the same time is not counted.
+
+**Limits.** The counts a device gathered since its last report are not sent once a new month has
+started, so the tail of a month can go missing. If a visitor clears site data mid-month, that device
+undercounts until it passes its earlier total, because the server keeps the larger value.
+
+It is off by default. With it off the worker counts nothing, the client script sends nothing new and
+the server stores nothing new, even if a client sends it. `TrackInstalls: false` still means nothing
+is recorded at all.
+
 **No IP address, no user agent string, no visitor identity.** The table answers "how many people
 installed this, on what" without becoming a record of who visited.
 
@@ -220,6 +249,7 @@ installed this, on what" without becoming a record of who visited.
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/shells` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/funnel` | Settings section |
+| `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/offline?month=yyyy-MM` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/readiness` | Settings section |
 | `GET` | `/manifest.webmanifest`, `/sw.js`, `/baryodev-pwa.js` | anonymous |
 
