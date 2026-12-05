@@ -34,6 +34,11 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaInstallPage), 200)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> InstallsPage([Microsoft.AspNetCore.Mvc.FromQuery] int skip = 0, [Microsoft.AspNetCore.Mvc.FromQuery] int take = 50, [Microsoft.AspNetCore.Mvc.FromQuery] bool installedOnly = false, System.Threading.CancellationToken cancellationToken = default) { }
         [Asp.Versioning.MapToApiVersion("1.0")]
+        [Microsoft.AspNetCore.Mvc.HttpGet("installs/offline")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(400)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaOfflineUse), 200)]
+        public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Offline([Microsoft.AspNetCore.Mvc.FromQuery] string? month = null, System.Threading.CancellationToken cancellationToken = default) { }
+        [Asp.Versioning.MapToApiVersion("1.0")]
         [Microsoft.AspNetCore.Mvc.HttpGet("readiness")]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaReadiness), 200)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Readiness(System.Threading.CancellationToken cancellationToken) { }
@@ -87,6 +92,7 @@ namespace BaryoDev.Umbraco.Pwa.Models
     public class PwaInstallModel
     {
         public PwaInstallModel() { }
+        public int? CacheServedCount { get; set; }
         public string DeviceId { get; set; }
         public int? DismissCount { get; set; }
         public string DisplayMode { get; set; }
@@ -95,6 +101,8 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public System.DateTime? InstalledAt { get; set; }
         public System.DateTime LastSeenAt { get; set; }
         public int LaunchCount { get; set; }
+        public int? OfflineLaunches { get; set; }
+        public string? OfflineMonth { get; set; }
         public string? Platform { get; set; }
         public System.DateTime? PromptEligibleAt { get; set; }
         public string? PromptOutcome { get; set; }
@@ -124,6 +132,23 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public int Count { get; set; }
         public System.DateOnly WeekStart { get; set; }
     }
+    public class PwaOfflinePlatform
+    {
+        public PwaOfflinePlatform() { }
+        public long CacheServed { get; set; }
+        public long OfflineLaunches { get; set; }
+        public string Platform { get; set; }
+    }
+    public class PwaOfflineUse
+    {
+        public PwaOfflineUse() { }
+        public System.Collections.Generic.List<BaryoDev.Umbraco.Pwa.Models.PwaOfflinePlatform> ByPlatform { get; set; }
+        public long CacheServed { get; set; }
+        public int Devices { get; set; }
+        public bool Enabled { get; set; }
+        public string Month { get; set; }
+        public long OfflineLaunches { get; set; }
+    }
     public class PwaReadiness
     {
         public PwaReadiness() { }
@@ -133,11 +158,14 @@ namespace BaryoDev.Umbraco.Pwa.Models
     public class PwaReportRequest
     {
         public PwaReportRequest() { }
+        public int? CacheServedCount { get; set; }
         public string DeviceId { get; set; }
         public int? DismissCount { get; set; }
         public string DisplayMode { get; set; }
         public bool FunnelOnly { get; set; }
         public bool Installed { get; set; }
+        public int? OfflineLaunches { get; set; }
+        public string? OfflineMonth { get; set; }
         public string? Platform { get; set; }
         public System.DateTime? PromptEligibleAt { get; set; }
         public string? PromptOutcome { get; set; }
@@ -220,6 +248,7 @@ namespace BaryoDev.Umbraco.Pwa
         public bool TrackInstallFunnel { get; set; }
         public bool TrackInstalledOnly { get; set; }
         public bool TrackInstalls { get; set; }
+        public bool TrackOfflineUse { get; set; }
         public BaryoDev.Umbraco.Pwa.PwaUpdateNoticeOptions UpdateNotice { get; set; }
     }
     public class PwaScreenshot
@@ -273,6 +302,7 @@ namespace BaryoDev.Umbraco.Pwa.Services
     {
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaInstallModel>> GetAllAsync(bool installedOnly, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallFunnel> GetInstallFunnelAsync(System.Threading.CancellationToken ct = default);
+        System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaOfflineUse> GetOfflineUseAsync(string? month = null, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaShellShare>> GetShellSpreadAsync(System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallSummary> GetSummaryAsync(System.Threading.CancellationToken ct = default);

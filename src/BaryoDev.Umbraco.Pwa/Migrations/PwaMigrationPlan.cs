@@ -19,12 +19,43 @@ internal class PwaMigrationPlan : MigrationPlan
 
     public const string InstallFunnelState = "baryodev-pwa-install-funnel";
 
+    public const string OfflineUseState = "baryodev-pwa-offline-use";
+
     public PwaMigrationPlan() : base("BaryoDevPwa")
     {
         From(string.Empty)
             .To<AddPwaInstallTable>(InitialState)
             .To<AddShellVersionColumns>(ShellVersionState)
-            .To<AddInstallFunnelColumns>(InstallFunnelState);
+            .To<AddInstallFunnelColumns>(InstallFunnelState)
+            .To<AddOfflineUseColumns>(OfflineUseState);
+    }
+}
+
+internal class AddOfflineUseColumns : AsyncMigrationBase
+{
+    public AddOfflineUseColumns(IMigrationContext context) : base(context)
+    {
+    }
+
+    protected override Task MigrateAsync()
+    {
+        // A fresh site gets these from the table step, which is built from the current DTO.
+        if (!ColumnExists(PwaInstallDto.TableName, "offlineMonth"))
+        {
+            Create.Column("offlineMonth").OnTable(PwaInstallDto.TableName).AsString(7).Nullable().Do();
+        }
+
+        if (!ColumnExists(PwaInstallDto.TableName, "offlineLaunches"))
+        {
+            Create.Column("offlineLaunches").OnTable(PwaInstallDto.TableName).AsInt32().Nullable().Do();
+        }
+
+        if (!ColumnExists(PwaInstallDto.TableName, "cacheServedCount"))
+        {
+            Create.Column("cacheServedCount").OnTable(PwaInstallDto.TableName).AsInt32().Nullable().Do();
+        }
+
+        return Task.CompletedTask;
     }
 }
 
