@@ -40,6 +40,15 @@ public class PwaOptions
     public bool TrackOfflineUse { get; set; }
 
     /// <summary>
+    /// Off by default. On stores, for each device that is first seen installed while this is on, one
+    /// bit per day since install (63 days) and the time of its last app launch, so the dashboard can
+    /// show whether installs stick. Off stores nothing new. With <see cref="TrackInstalls"/> off
+    /// nothing is recorded whatever this says. Not related to <see cref="RetentionDays"/>, which
+    /// deletes old rows.
+    /// </summary>
+    public bool TrackActiveDays { get; set; }
+
+    /// <summary>
     /// Delete rows not seen for this many days. Zero, the default, keeps everything forever.
     /// </summary>
     /// <remarks>

@@ -43,6 +43,10 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaReadiness), 200)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Readiness(System.Threading.CancellationToken cancellationToken) { }
         [Asp.Versioning.MapToApiVersion("1.0")]
+        [Microsoft.AspNetCore.Mvc.HttpGet("installs/retention")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaRetention), 200)]
+        public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Retention(System.Threading.CancellationToken cancellationToken) { }
+        [Asp.Versioning.MapToApiVersion("1.0")]
         [Microsoft.AspNetCore.Mvc.HttpGet("installs/shells")]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(System.Collections.Generic.IEnumerable<BaryoDev.Umbraco.Pwa.Models.PwaShellShare>), 200)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Shells(System.Threading.CancellationToken cancellationToken) { }
@@ -173,6 +177,22 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public System.DateTime? ShellUpdatedAt { get; set; }
         public string? ShellVersion { get; set; }
     }
+    public class PwaRetention
+    {
+        public PwaRetention() { }
+        public int Cohort { get; set; }
+        public BaryoDev.Umbraco.Pwa.Models.PwaRetentionDay Day30 { get; set; }
+        public BaryoDev.Umbraco.Pwa.Models.PwaRetentionDay Day7 { get; set; }
+        public bool Enabled { get; set; }
+        public double? MedianActiveDaysFirst30 { get; set; }
+    }
+    public class PwaRetentionDay
+    {
+        public PwaRetentionDay() { }
+        public int Day { get; set; }
+        public int Eligible { get; set; }
+        public int Retained { get; set; }
+    }
     public class PwaShellShare
     {
         public PwaShellShare() { }
@@ -245,6 +265,7 @@ namespace BaryoDev.Umbraco.Pwa
         public int RetentionDays { get; set; }
         public bool ServeAssets { get; set; }
         public BaryoDev.Umbraco.Pwa.PwaServiceWorkerOptions ServiceWorker { get; set; }
+        public bool TrackActiveDays { get; set; }
         public bool TrackInstallFunnel { get; set; }
         public bool TrackInstalledOnly { get; set; }
         public bool TrackInstalls { get; set; }
@@ -304,6 +325,7 @@ namespace BaryoDev.Umbraco.Pwa.Services
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallFunnel> GetInstallFunnelAsync(System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaOfflineUse> GetOfflineUseAsync(string? month = null, System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallPage> GetPageAsync(int skip, int take, bool installedOnly, System.Threading.CancellationToken ct = default);
+        System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaRetention> GetRetentionAsync(System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaShellShare>> GetShellSpreadAsync(System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaInstallSummary> GetSummaryAsync(System.Threading.CancellationToken ct = default);
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<BaryoDev.Umbraco.Pwa.Models.PwaInstallWeek>> GetWeeklyInstallsAsync(int weeks = 12, System.Threading.CancellationToken ct = default);

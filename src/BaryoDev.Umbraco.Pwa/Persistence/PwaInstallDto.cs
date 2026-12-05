@@ -108,4 +108,19 @@ internal class PwaInstallDto
     [Column("cacheServedCount")]
     [NullSetting(NullSetting = NullSettings.Null)]
     public int? CacheServedCount { get; set; }
+
+    /// <summary>UTC midnight of the install day, for devices that entered the active-day cohort.</summary>
+    [Column("activeDayBase")]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public DateTime? ActiveDayBase { get; set; }
+
+    /// <summary>Bit N set: the app was launched N days after activeDayBase. Bits 1 to 62 only.</summary>
+    [Column("activeDayMask")]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public long? ActiveDayMask { get; set; }
+
+    /// <summary>Time of the last app launch, UTC. Null outside the cohort.</summary>
+    [Column("lastLaunchAt")]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public DateTime? LastLaunchAt { get; set; }
 }

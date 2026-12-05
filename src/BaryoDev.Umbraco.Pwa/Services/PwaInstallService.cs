@@ -69,6 +69,17 @@ public interface IPwaInstallService
         => Task.FromResult(new PwaOfflineUse { Enabled = false, Month = month ?? PwaOfflineMonth.Current() });
 
     /// <summary>
+    /// Day 7 and day 30 retention of devices first seen installed while TrackActiveDays was on.
+    /// <c>Enabled</c> is false when TrackActiveDays is off.
+    /// </summary>
+    /// <remarks>
+    /// The default body keeps implementations written before this member compiling. Such an
+    /// implementation never recorded active days, so it reports the feature as off.
+    /// </remarks>
+    Task<PwaRetention> GetRetentionAsync(CancellationToken ct = default)
+        => Task.FromResult(new PwaRetention { Enabled = false });
+
+    /// <summary>
     /// Installs per week for the last <paramref name="weeks"/> weeks (clamped to 1..52), oldest first,
     /// including weeks with no installs. Weeks start on Monday at 00:00 UTC.
     /// </summary>
@@ -189,6 +200,62 @@ internal static class PwaFunnel
     }
 }
 
+internal static class PwaActiveDays
+{
+    /// <summary>Bits 1 to 62 are used. Bit 63 never is, so the stored value is never negative.</summary>
+    public const int MaxDay = 62;
+
+    /// <summary>The bit for an app launch today, or null for the install day and days past the mask.</summary>
+    public static long? Bit(DateTime? activeDayBase, DateTime nowUtc)
+    {
+        if (activeDayBase is null) return null;
+        var day = (int)(Date(nowUtc) - Date(activeDayBase)).TotalDays;
+        return day is >= 1 and <= MaxDay ? 1L << day : null;
+    }
+
+    private static DateTime Date(DateTime? value) => PwaShellSpread.ToUtc(value)!.Value.Date;
+
+    public static PwaRetention Compute(
+        IEnumerable<(DateTime? Base, long? Mask, DateTime? LastLaunchAt)> cohort, DateTime nowUtc)
+    {
+        var today = Date(nowUtc);
+        var devices = cohort.Where(d => d.Base is not null).ToList();
+
+        PwaRetentionDay Day(int n)
+        {
+            var eligible = devices.Where(d => Date(d.Base) <= today.AddDays(-n)).ToList();
+            var retained = eligible.Count(d =>
+                ((d.Mask ?? 0) >> n) != 0
+                || (d.LastLaunchAt is not null && (Date(d.LastLaunchAt) - Date(d.Base)).TotalDays >= n));
+            return new PwaRetentionDay { Day = n, Eligible = eligible.Count, Retained = retained };
+        }
+
+        // Bits 1 to 29: the days after install and before day 30.
+        const long first30 = ((1L << 30) - 1) & ~1L;
+        var counts = devices
+            .Where(d => Date(d.Base) <= today.AddDays(-30))
+            .Select(d => System.Numerics.BitOperations.PopCount((ulong)((d.Mask ?? 0) & first30)))
+            .OrderBy(c => c)
+            .ToList();
+
+        double? median = null;
+        if (counts.Count > 0)
+        {
+            var mid = counts.Count / 2;
+            median = counts.Count % 2 == 1 ? counts[mid] : (counts[mid - 1] + counts[mid]) / 2.0;
+        }
+
+        return new PwaRetention
+        {
+            Enabled = true,
+            Cohort = devices.Count,
+            Day7 = Day(7),
+            Day30 = Day(30),
+            MedianActiveDaysFirst30 = median,
+        };
+    }
+}
+
 internal static class PwaInstallWeeks
 {
     public static DateTime FirstWeekStart(int weeks, DateTime nowUtc)
@@ -225,6 +292,10 @@ internal class PwaInstallService : IPwaInstallService
     // groups by this column, and one crafted value would otherwise show up as a "platform".
     private static readonly string[] KnownPlatforms =
         ["ios", "android", "windows", "macos", "linux", "other"];
+
+    // The report that marks a device installed for the first time, with the switch on.
+    private const string Enters =
+        "(@trackActiveDays = 1 AND @installed = 1 AND installed = 0 AND activeDayBase IS NULL)";
 
     private readonly IScopeProvider _scopeProvider;
     private readonly IOptionsMonitor<PwaOptions> _options;
@@ -282,9 +353,29 @@ internal class PwaInstallService : IPwaInstallService
         if (options.TrackInstalledOnly && !installed) return;
 
         var now = DateTime.UtcNow;
+        var today = now.Date;
+
+        // A launch of the app itself. A browser-mode visit by an installed device is not one: the
+        // display mode decides, never the stored installed flag.
+        var trackActiveDays = options.TrackActiveDays;
+        var appLaunch = trackActiveDays
+            && !funnelOnly
+            && (displayMode is "standalone" or "minimal-ui"
+                || (displayMode is "fullscreen" && fullscreenIsInstall));
 
         using var scope = _scopeProvider.CreateScope();
         var db = scope.Database;
+
+        // The base never changes once set, so a read that races another report is safe.
+        long? activeDayBit = null;
+        if (appLaunch)
+        {
+            var activeDayBase = db.ExecuteScalar<DateTime?>(
+                $"SELECT activeDayBase FROM {PwaInstallDto.TableName} WHERE deviceId = @0", deviceId);
+            activeDayBit = PwaActiveDays.Bit(activeDayBase, now);
+        }
+
+        var entersOnInsert = trackActiveDays && installed;
 
         // Umbraco's helper retries the update/insert sequence around the unique constraint in a
         // provider-independent way. The custom update keeps launch increments atomic when two
@@ -309,6 +400,9 @@ internal class PwaInstallService : IPwaInstallService
                 OfflineMonth = offlineMonth,
                 OfflineLaunches = offlineLaunches,
                 CacheServedCount = cacheServed,
+                ActiveDayBase = entersOnInsert ? today : null,
+                ActiveDayMask = entersOnInsert ? 0 : null,
+                LastLaunchAt = entersOnInsert && appLaunch ? now : null,
             },
             (funnelOnly
                 ? "SET "
@@ -343,10 +437,15 @@ internal class PwaInstallService : IPwaInstallService
             "offlineMonth = CASE WHEN @offlineMonth IS NULL THEN offlineMonth " +
             "WHEN offlineMonth IS NULL OR @offlineMonth > offlineMonth THEN @offlineMonth " +
             "ELSE offlineMonth END, " +
+            "activeDayMask = CASE WHEN @activeDayBit IS NOT NULL THEN COALESCE(activeDayMask, 0) | @activeDayBit " +
+            "WHEN " + Enters + " THEN 0 ELSE activeDayMask END, " +
+            "lastLaunchAt = CASE WHEN @appLaunch = 1 AND (activeDayBase IS NOT NULL OR " + Enters + ") THEN @now " +
+            "ELSE lastLaunchAt END, " +
+            "activeDayBase = CASE WHEN " + Enters + " THEN @today ELSE activeDayBase END, " +
             "installed = CASE WHEN @installed = 1 THEN 1 ELSE installed END, " +
             "installedAt = CASE WHEN @installed = 1 AND installed = 0 THEN @now ELSE installedAt END " +
             "WHERE deviceId = @deviceId",
-            new { displayMode, platform = Platform(report.Platform), now, installed, deviceId, shellVersion, shellUpdatedAt, promptEligibleAt, promptShownAt, promptOutcome, dismissCount, offlineMonth, offlineLaunches, cacheServed });
+            new { displayMode, platform = Platform(report.Platform), now, installed, deviceId, shellVersion, shellUpdatedAt, promptEligibleAt, promptShownAt, promptOutcome, dismissCount, offlineMonth, offlineLaunches, cacheServed, today, trackActiveDays, appLaunch, activeDayBit });
 
         scope.Complete();
     }
@@ -463,6 +562,23 @@ internal class PwaInstallService : IPwaInstallService
         funnel.Enabled = true;
         funnel.InstalledOnly = options.TrackInstalledOnly;
         return Task.FromResult(funnel);
+    }
+
+    public Task<PwaRetention> GetRetentionAsync(CancellationToken ct = default)
+    {
+        var options = _options.CurrentValue;
+        if (!options.TrackInstalls || !options.TrackActiveDays) return Task.FromResult(new PwaRetention { Enabled = false });
+
+        using var scope = _scopeProvider.CreateScope(autoComplete: true);
+        var sql = scope.SqlContext.Sql()
+            .Select<PwaInstallDto>(x => x.ActiveDayBase, x => x.ActiveDayMask, x => x.LastLaunchAt)
+            .From<PwaInstallDto>()
+            .Where<PwaInstallDto>(x => x.Installed && x.ActiveDayBase != null);
+
+        var devices = scope.Database.Fetch<PwaInstallDto>(sql)
+            .Select(d => (d.ActiveDayBase, d.ActiveDayMask, d.LastLaunchAt));
+
+        return Task.FromResult(PwaActiveDays.Compute(devices, DateTime.UtcNow));
     }
 
     public Task<PwaOfflineUse> GetOfflineUseAsync(string? month = null, CancellationToken ct = default)

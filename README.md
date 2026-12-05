@@ -100,6 +100,7 @@ use the folder of the start url.
 | `TrackInstalledOnly` | `false` | On stores nothing until someone actually installs |
 | `TrackInstallFunnel` | `false` | On also records the install funnel (see below). Off sends and stores none of it |
 | `TrackOfflineUse` | `false` | On also counts offline launches and cache-served requests per month (see below). Off counts, sends and stores none of it |
+| `TrackActiveDays` | `false` | On also records, for installs made while it is on, the days since install on which the app was opened (see below). Off stores none of it |
 | `RetentionDays` | `0` | Zero keeps rows forever. Recommended: `400`, which deletes rows not seen for 400 days |
 | `ServeAssets` | `true` | Off if the site already ships its own `sw.js` |
 | `ServiceWorker.Version` | assembly version | Change per deploy to purge stale cached assets |
@@ -237,6 +238,31 @@ It is off by default. With it off the worker counts nothing, the client script s
 the server stores nothing new, even if a client sends it. `TrackInstalls: false` still means nothing
 is recorded at all.
 
+### Retention: did the install stick (opt-in)
+
+With `TrackActiveDays` set to `true` the server keeps three more values on the row of each device in
+the cohort: the install day (UTC midnight), one bit per day since install for 63 days, and the time
+of the last app launch. Nothing is stored per visit: several launches on one day leave exactly the
+same bit, so a sequence of visits cannot be rebuilt. The generated JavaScript does not change, and
+the server uses the report it already gets per launch.
+
+- **Cohort:** a device joins only on the report that marks it installed for the first time while
+  `TrackActiveDays` is on. A device installed before the switch was turned on never joins and its
+  values stay empty.
+- **App launch:** a report whose display mode is `standalone` or `minimal-ui` (or `fullscreen` when
+  `Manifest.Display` is `fullscreen`). A browser-tab visit by an installed device does not count.
+- **Day 7 and day 30:** of the cohort installs that are at least 7 (or 30) days old, how many opened
+  the app on day 7 (or 30) or any later day. The install day itself always counts as active and is
+  not used. The dashboard also shows the median number of distinct days opened in days 1 to 29,
+  over installs at least 30 days old.
+
+Uninstalls cannot be observed, so the "Installed" count includes every browser that ever installed,
+and an install that was removed shows up as one that stopped opening the app.
+
+It is off by default. Off, nothing new is stored, even for a device already in the cohort.
+`TrackInstalls: false` still means nothing is recorded at all. Not to be confused with
+`RetentionDays`, which deletes old rows.
+
 **No IP address, no user agent string, no visitor identity.** The table answers "how many people
 installed this, on what" without becoming a record of who visited.
 
@@ -250,6 +276,7 @@ installed this, on what" without becoming a record of who visited.
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/shells` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/funnel` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/offline?month=yyyy-MM` | Settings section |
+| `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/retention` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/readiness` | Settings section |
 | `GET` | `/manifest.webmanifest`, `/sw.js`, `/baryodev-pwa.js` | anonymous |
 
