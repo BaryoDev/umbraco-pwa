@@ -201,10 +201,32 @@ public class OfflineUseTests
     public async Task Nothing_is_stored_when_tracking_is_off_whatever_the_switch_says()
     {
         var id = $"offline-notrack-{Guid.NewGuid():N}";
+        await Service().ReportAsync(Report(id, ThisMonth, 2, 20));
 
-        await Service(configure: o => o.TrackInstalls = false).ReportAsync(Report(id, ThisMonth, 5, 50));
+        await Service(configure: o => o.TrackInstalls = false).ReportAsync(Report(id, ThisMonth, 9, 90));
 
-        (await Find(id)).ShouldBeNull();
+        var row = (await Find(id))!;
+        row.OfflineMonth.ShouldBe(ThisMonth);
+        row.OfflineLaunches.ShouldBe(2);
+        row.CacheServedCount.ShouldBe(20);
+    }
+
+    [Fact]
+    public void Month_validation_pins_its_edges()
+    {
+        static DateTime At(int y, int m, int d, int h = 0, int min = 0) => new(y, m, d, h, min, 0, DateTimeKind.Utc);
+        var midMonth = At(2026, 6, 15);
+
+        PwaOfflineMonth.Valid("2014-12", midMonth).ShouldBeNull();
+        PwaOfflineMonth.Valid("2015-01", midMonth).ShouldBe("2015-01");
+        PwaOfflineMonth.Valid("2026-06", midMonth).ShouldBe("2026-06");
+        PwaOfflineMonth.Valid("2026-07", midMonth).ShouldBeNull();
+        PwaOfflineMonth.Valid("2026-07", At(2026, 6, 29, 23, 59)).ShouldBeNull();
+        PwaOfflineMonth.Valid("2026-07", At(2026, 6, 30)).ShouldBe("2026-07");
+        PwaOfflineMonth.Valid("2026-08", At(2026, 6, 30, 23)).ShouldBeNull();
+        PwaOfflineMonth.Valid("2026-12", At(2026, 12, 31, 12)).ShouldBe("2026-12");
+        PwaOfflineMonth.Valid("2027-01", At(2026, 12, 31, 12)).ShouldBe("2027-01");
+        PwaOfflineMonth.Valid("2027-02", At(2026, 12, 31, 12)).ShouldBeNull();
     }
 
     [Fact]

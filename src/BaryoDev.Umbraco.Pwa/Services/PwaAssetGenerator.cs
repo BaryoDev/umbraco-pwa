@@ -335,6 +335,7 @@ self.addEventListener("activate", (event) => {
         Promise.all(keys.filter((k) => k !== SHELL && k !== API && k !== META).map((k) => caches.delete(k))),
       )
       .then(() => (TRACK ? recordActivation() : undefined))
+      .then(() => (COUNT ? undefined : forgetUsage()))
       .then(() => self.clients.claim()),
   );
 });
@@ -345,6 +346,15 @@ function recordActivation() {
   return caches
     .open(META)
     .then((c) => c.put(META_KEY, new Response(entry, { headers: { "Content-Type": "application/json" } })))
+    .catch(() => {});
+}
+
+// With counting off, a record left by an earlier build that had it on is removed. The meta cache
+// is not opened if it does not exist.
+function forgetUsage() {
+  return caches
+    .has(META)
+    .then((has) => (has ? caches.open(META).then((c) => c.delete(USE_KEY)) : undefined))
     .catch(() => {});
 }
 
@@ -387,15 +397,21 @@ function loadUsage() {
     usageLoad = caches
       .open(META)
       .then((c) => c.match(USE_KEY))
-      .then((r) => (r ? r.json() : null))
+      // A record that is present but unreadable counts as no record.
+      .then((r) => (r ? r.json().catch(() => null) : null))
       .then((rec) => {
         const u = currentUsage();
         if (rec && rec.month === u.month && isCount(rec.offlineLaunches) && isCount(rec.cacheServed)) {
           u.offlineLaunches = Math.min(MAX_COUNT, u.offlineLaunches + rec.offlineLaunches);
           u.cacheServed = Math.min(MAX_COUNT, u.cacheServed + rec.cacheServed);
         }
+        return true;
       })
-      .catch(() => {});
+      // A failed read must not let the next flush overwrite stored counts with memory-only ones.
+      .catch(() => {
+        usageLoad = null;
+        return false;
+      });
   }
   return usageLoad;
 }
@@ -403,7 +419,8 @@ function loadUsage() {
 function flushUsage() {
   flushTimer = null;
   return loadUsage()
-    .then(() => {
+    .then((loaded) => {
+      if (!loaded) return;
       const u = currentUsage();
       const entry = JSON.stringify({ month: u.month, offlineLaunches: u.offlineLaunches, cacheServed: u.cacheServed });
       return caches
@@ -542,7 +559,14 @@ self.addEventListener("fetch", (event) => {
   // The refresh outlives the response when a cached copy answers, so the worker must not be
   // stopped before it lands. Offline it fails quietly; the cached copy already answered.
   event.waitUntil(refresh.catch(() => {}));
-  event.respondWith(caches.match(req).then(counted(false)).then((cached) => cached || refresh));
+  // A cached answer counts only when the refresh fails to reach the origin. A resolved response,
+  // whatever its status, means the origin was reached.
+  event.respondWith(
+    caches.match(req).then((cached) => {
+      if (cached) refresh.catch(() => countUse(false));
+      return cached || refresh;
+    }),
+  );
 });
 """;
 
@@ -806,6 +830,11 @@ self.addEventListener("fetch", (event) => {
         } catch (e) {}
       }
     });
+  }
+
+  // Off now: a value stored while it was on is removed rather than left behind.
+  if (!USE) {
+    try { localStorage.removeItem(USE_KEY); } catch (e) {}
   }
 
   function validUse(rec) {

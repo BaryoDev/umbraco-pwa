@@ -44,16 +44,90 @@ public class OfflineUseBehaviourTests
         start.GetProperty("offlineMonth").GetString().ShouldBe(ThisMonth);
         start.GetProperty("offlineLaunches").GetInt32().ShouldBe(0);
 
-        await page.EvaluateAsync("async () => { await fetch('/icon-192.png'); }");
+        await page.EvaluateAsync(FetchIcon);
         await Settle(page);
         var before = (await Ask(page)).GetProperty("cacheServed").GetInt32();
 
-        // Cached now, so this one is answered without the origin.
-        await page.EvaluateAsync("async () => { await fetch('/icon-192.png'); }");
+        // Cached and online: the origin is still reached by the refresh, so nothing is counted.
+        await page.EvaluateAsync(FetchIcon);
+        await page.WaitForTimeoutAsync(500);
+        (await Ask(page)).GetProperty("cacheServed").GetInt32().ShouldBe(before);
+
+        // Cached and offline: answered without the origin.
+        _site.DisableNetwork();
+        await page.EvaluateAsync(FetchIcon);
+        await page.WaitForTimeoutAsync(500);
         var after = await Ask(page);
 
         after.GetProperty("cacheServed").GetInt32().ShouldBe(before + 1);
         after.GetProperty("offlineLaunches").GetInt32().ShouldBe(0);
+    }
+
+    private const string FetchIcon = "async () => { await fetch('/icon-192.png'); }";
+
+    /// <summary>Fills the cache online, then makes <paramref name="times"/> cache-only requests offline.</summary>
+    private async Task CountOffline(IPage page, int times)
+    {
+        await page.EvaluateAsync(FetchIcon);
+        await Settle(page);
+        _site.DisableNetwork();
+        for (var i = 0; i < times; i++) await page.EvaluateAsync(FetchIcon);
+        await page.WaitForTimeoutAsync(500);
+        _site.EnableNetwork();
+    }
+
+    [Fact]
+    public async Task A_record_from_an_earlier_month_is_not_folded_into_this_month()
+    {
+        _site.EnableNetwork();
+        var page = await _site.NewPageAsync();
+        var last = DateTime.UtcNow.AddMonths(-1).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+        await page.GotoAsync("/icon-192.png");
+        await page.EvaluateAsync(
+            $$"""
+            async () => {
+              const c = await caches.open('{{MetaCache}}');
+              await c.put(new URL('{{UseKey}}', location.origin).href, new Response(
+                JSON.stringify({ month: '{{last}}', offlineLaunches: 50, cacheServed: 50 }),
+                { headers: { 'Content-Type': 'application/json' } }));
+            }
+            """);
+
+        await page.GotoAsync(CountingEntry);
+        await WaitForController(page);
+        var answer = await Ask(page);
+
+        answer.GetProperty("offlineMonth").GetString().ShouldBe(ThisMonth);
+        answer.GetProperty("offlineLaunches").GetInt32().ShouldBe(0);
+        answer.GetProperty("cacheServed").GetInt32().ShouldBeLessThan(50);
+    }
+
+    [Fact]
+    public async Task A_worker_with_counting_off_removes_a_record_left_by_a_counting_build()
+    {
+        var page = await ControlledPage(CountingEntry);
+        await CountOffline(page, 2);
+        await page.WaitForTimeoutAsync(3000);
+        (await StoredRecord(page)).GetProperty("cacheServed").GetInt32().ShouldBeGreaterThan(0);
+
+        await page.EvaluateAsync(
+            """
+            async () => {
+              for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+              const reg = await navigator.serviceWorker.register('/sw.js');
+              const w = reg.installing || reg.waiting || reg.active;
+              if (w.state !== 'activated') {
+                await new Promise((resolve) => w.addEventListener('statechange', () => {
+                  if (w.state === 'activated') resolve();
+                }));
+              }
+            }
+            """);
+        await page.WaitForTimeoutAsync(500);
+
+        var left = await page.EvaluateAsync<bool>(
+            $"async () => !!(await (await caches.open('{MetaCache}')).match(new URL('{UseKey}', location.origin).href))");
+        left.ShouldBeFalse();
     }
 
     [Fact]
@@ -78,9 +152,7 @@ public class OfflineUseBehaviourTests
     public async Task The_counters_survive_a_worker_restart()
     {
         var page = await ControlledPage(CountingEntry);
-        await page.EvaluateAsync("async () => { await fetch('/icon-192.png'); }");
-        await Settle(page);
-        await page.EvaluateAsync("async () => { await fetch('/icon-192.png'); }");
+        await CountOffline(page, 2);
         // The debounce is two seconds.
         await page.WaitForTimeoutAsync(3000);
         var stored = await StoredRecord(page);
@@ -97,14 +169,16 @@ public class OfflineUseBehaviourTests
 
         var restarted = await Ask(page);
 
-        restarted.GetProperty("cacheServed").GetInt32().ShouldBeGreaterThanOrEqualTo(served);
+        // Online, so nothing is counted after the restart and the answer is exactly what was stored.
+        restarted.GetProperty("cacheServed").GetInt32().ShouldBe(served);
+        restarted.GetProperty("offlineLaunches").GetInt32().ShouldBe(stored.GetProperty("offlineLaunches").GetInt32());
     }
 
     [Fact]
     public async Task The_stored_record_and_the_answer_carry_only_the_month_and_two_numbers()
     {
         var page = await ControlledPage(CountingEntry);
-        await page.EvaluateAsync("async () => { await fetch('/icon-192.png'); await fetch('/icon-192.png'); }");
+        await CountOffline(page, 2);
         await page.WaitForTimeoutAsync(3000);
 
         var record = await StoredRecord(page);
@@ -127,8 +201,8 @@ public class OfflineUseBehaviourTests
     public async Task The_next_report_carries_the_stored_counters_and_only_allowed_fields()
     {
         var page = await ControlledPage(CountingEntry);
-        await page.EvaluateAsync("async () => { await fetch('/icon-192.png'); await fetch('/icon-192.png'); }");
-        await Settle(page);
+        await CountOffline(page, 2);
+        await page.WaitForTimeoutAsync(3000);
 
         // The first controlled load stores the worker's answer, the next one sends it.
         await page.ReloadAsync();
@@ -167,6 +241,8 @@ public class OfflineUseBehaviourTests
         body.TryGetProperty("offlineMonth", out _).ShouldBeFalse();
         body.TryGetProperty("offlineLaunches", out _).ShouldBeFalse();
         body.TryGetProperty("cacheServedCount", out _).ShouldBeFalse();
+        // The stored value from when it was on is removed by the off script.
+        (await page.EvaluateAsync<bool>("() => localStorage.getItem('bd_pwa_use') === null")).ShouldBeTrue();
     }
 
     /// <summary>A page on <paramref name="entry"/> whose worker has activated and taken control.</summary>

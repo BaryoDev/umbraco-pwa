@@ -124,9 +124,11 @@ internal static class PwaOfflineMonth
     public static string Current() => DateTime.UtcNow.ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// A month in the form yyyy-MM, not before 2015 and not later than next month (clock skew). Else null.
+    /// A month in the form yyyy-MM, not before 2015 and not after the current month. The next month
+    /// is accepted only within 24 hours of its start (clock skew), because a stored future month
+    /// would make every real report older and ignored. Else null.
     /// </summary>
-    public static string? Valid(string? value)
+    public static string? Valid(string? value, DateTime? nowUtc = null)
     {
         if (value is null || value.Length != 7) return null;
         if (!DateTime.TryParseExact(value, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
@@ -134,8 +136,9 @@ internal static class PwaOfflineMonth
             return null;
         }
 
-        var now = DateTime.UtcNow;
-        var latest = new DateTime(now.Year, now.Month, 1).AddMonths(1);
+        var now = nowUtc ?? DateTime.UtcNow;
+        var next = new DateTime(now.Year, now.Month, 1).AddMonths(1);
+        var latest = now >= next.AddHours(-24) ? next : next.AddMonths(-1);
         return parsed < new DateTime(2015, 1, 1) || parsed > latest ? null : value;
     }
 

@@ -226,6 +226,13 @@ them and an older month is ignored. The dashboard shows this month's totals and 
 
 **No URLs, no paths, no per-request data.** Only the month and the two numbers are stored or sent.
 
+A cache-served request counts only when the network could not be reached; a cached file that was
+refreshed from the origin at the same time is not counted.
+
+**Limits.** The counts a device gathered since its last report are not sent once a new month has
+started, so the tail of a month can go missing. If a visitor clears site data mid-month, that device
+undercounts until it passes its earlier total, because the server keeps the larger value.
+
 It is off by default. With it off the worker counts nothing, the client script sends nothing new and
 the server stores nothing new, even if a client sends it. `TrackInstalls: false` still means nothing
 is recorded at all.
