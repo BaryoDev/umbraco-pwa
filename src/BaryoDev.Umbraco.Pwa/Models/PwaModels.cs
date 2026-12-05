@@ -186,6 +186,40 @@ public class PwaOfflineUse
     public List<PwaOfflinePlatform> ByPlatform { get; set; } = new();
 }
 
+/// <summary>
+/// Whether installs stick. The cohort is the installed devices first seen installed while
+/// TrackActiveDays was on. Devices installed earlier are not in it.
+/// </summary>
+public class PwaRetention
+{
+    /// <summary>False when TrackActiveDays (or TrackInstalls) is off.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>Installed devices in the cohort.</summary>
+    public int Cohort { get; set; }
+
+    public PwaRetentionDay Day7 { get; set; } = new() { Day = 7 };
+
+    public PwaRetentionDay Day30 { get; set; } = new() { Day = 30 };
+
+    /// <summary>
+    /// Median number of distinct days with an app launch in days 1 to 29 after install, over the
+    /// devices installed at least 30 days ago. Null when there are none.
+    /// </summary>
+    public double? MedianActiveDaysFirst30 { get; set; }
+}
+
+/// <summary>
+/// For one N: devices installed at least N days ago, and how many of them opened the app on day N
+/// or later.
+/// </summary>
+public class PwaRetentionDay
+{
+    public int Day { get; set; }
+    public int Eligible { get; set; }
+    public int Retained { get; set; }
+}
+
 /// <summary>Offline use for one platform in one month.</summary>
 public class PwaOfflinePlatform
 {

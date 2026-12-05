@@ -26,6 +26,8 @@ class BaryoDevPwaDashboard extends Base {
   #funnelFailed = false;
   #offline = null;
   #offlineFailed = false;
+  #retention = null;
+  #retentionFailed = false;
   #state = "loading"; // loading | ready | error
   #error = "";
   #installedOnly = false;
@@ -48,7 +50,7 @@ class BaryoDevPwaDashboard extends Base {
     this.#render();
 
     try {
-      const [summary, readiness, page, weekly, shells, funnel, offline] = await Promise.all([
+      const [summary, readiness, page, weekly, shells, funnel, offline, retention] = await Promise.all([
         this.#get(`${API}/summary`),
         this.#get(`${API}/readiness`),
         this.#fetchPage(this.#skip),
@@ -56,8 +58,11 @@ class BaryoDevPwaDashboard extends Base {
         this.#get(`${API}/installs/shells`).catch(() => null),
         this.#get(`${API}/installs/funnel`).catch(() => null),
         this.#get(`${API}/installs/offline`).catch(() => null),
+        this.#get(`${API}/installs/retention`).catch(() => null),
       ]);
       if (request !== this.#pageRequest) return;
+      this.#retentionFailed = !retention || typeof retention !== "object" || Array.isArray(retention);
+      this.#retention = this.#retentionFailed ? null : retention;
       this.#offlineFailed = !offline || typeof offline !== "object" || Array.isArray(offline);
       this.#offline = this.#offlineFailed ? null : offline;
       this.#funnelFailed = !funnel || typeof funnel !== "object" || Array.isArray(funnel);
@@ -259,6 +264,12 @@ class BaryoDevPwaDashboard extends Base {
         }
         .pwa-offline p { margin: 2px 0; }
         .pwa-offline-total { font-size: 14px; color: var(--uui-color-text, #1b264f); }
+        .pwa-retention h3 {
+          margin: 0 0 4px; font-size: 12px; font-weight: 700;
+          letter-spacing: .06em; text-transform: uppercase;
+          color: var(--uui-color-text-alt, #68676b);
+        }
+        .pwa-retention p { margin: 2px 0; }
         .pwa-empty { padding: 32px 0; color: var(--uui-color-text-alt, #68676b); max-width: 60ch; }
       </style>
 
@@ -270,6 +281,7 @@ class BaryoDevPwaDashboard extends Base {
     this.#fillShells();
     this.#fillFunnel();
     this.#fillOffline();
+    this.#fillRetention();
 
     const toggle = this.querySelector("#installed-only");
     if (toggle) toggle.addEventListener("change", this.#onToggleInstalled);
@@ -310,9 +322,13 @@ class BaryoDevPwaDashboard extends Base {
 
     return `
       <div class="pwa-stats">
-        ${stat("Installed", s.installed ?? 0, "browsers that added the app")}
+        ${stat("Installed", s.installed ?? 0, "every browser that ever installed the app; uninstalls cannot be seen")}
         ${stat("Install rate", `${rate}%`, `of ${(s.totalDevices ?? 0).toLocaleString()} seen`)}
-        ${stat("Active", s.activeLast30Days ?? 0, "installed, last 30 days")}
+        ${stat(
+          "Active",
+          s.activeLast30Days ?? 0,
+          `${(s.activeLast30Days ?? 0).toLocaleString()} of ${(s.installed ?? 0).toLocaleString()} installs seen in the last 30 days`,
+        )}
         ${stat(
           "Top platform",
           platforms.length ? platforms[0][0] : "none yet",
@@ -325,6 +341,8 @@ class BaryoDevPwaDashboard extends Base {
       <div class="pwa-funnel"></div>
 
       <div class="pwa-offline"></div>
+
+      <div class="pwa-retention"></div>
 
       ${this.#readinessPanel()}
 
@@ -519,6 +537,76 @@ class BaryoDevPwaDashboard extends Base {
     }
     box.appendChild(
       el("p", "Counted per calendar month (UTC). No URLs or paths are kept.", "pwa-detail"),
+    );
+  }
+
+  // Day 7 and day 30 retention. Every number carries its window in its own text. Built with
+  // textContent only. A failed call leaves a note and nothing else; an off switch leaves one line.
+  #fillRetention() {
+    const box = this.querySelector(".pwa-retention");
+    if (!box || this.#state !== "ready") return;
+
+    const el = (tag, text, cls) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    };
+
+    box.appendChild(el("h3", "Retention"));
+
+    if (this.#retentionFailed) {
+      box.classList.add("pwa-retention-unavailable");
+      box.appendChild(el("p", "Retention is unavailable.", "pwa-detail"));
+      return;
+    }
+
+    const r = this.#retention;
+    if (!r.enabled) {
+      box.classList.add("pwa-retention-off");
+      box.appendChild(
+        el(
+          "p",
+          "Retention is off. Set BaryoDev:Pwa:TrackActiveDays to true in appsettings to record it. It also needs BaryoDev:Pwa:TrackInstalls to be true.",
+          "pwa-detail",
+        ),
+      );
+      return;
+    }
+
+    const n = (v) => Math.max(0, Number(v) || 0);
+    const cohort = n(r.cohort);
+    box.appendChild(
+      el(
+        "p",
+        `Cohort: ${cohort.toLocaleString()} ${cohort === 1 ? "install" : "installs"} made since active-day tracking was turned on. Earlier installs are not counted.`,
+        "pwa-detail pwa-retention-cohort",
+      ),
+    );
+
+    for (const [key, days] of [["day7", 7], ["day30", 30]]) {
+      const d = r[key] || {};
+      box.appendChild(
+        el(
+          "p",
+          `Day ${days}: ${n(d.retained).toLocaleString()} of ${n(d.eligible).toLocaleString()} installs opened the app again ${days} or more days after installing. Only installs at least ${days} days old are counted.`,
+          `pwa-offline-total pwa-retention-${key}`,
+        ),
+      );
+    }
+
+    const median = r.medianActiveDaysFirst30;
+    box.appendChild(
+      el(
+        "p",
+        median == null
+          ? "Median days opened in days 1 to 29 after installing: not yet known, no install is 30 days old."
+          : `Median days opened in days 1 to 29 after installing: ${Number(median).toLocaleString()}, over installs at least 30 days old.`,
+        "pwa-detail pwa-retention-median",
+      ),
+    );
+    box.appendChild(
+      el("p", "Uninstalls cannot be seen, so an install that was removed counts as not opening the app.", "pwa-detail"),
     );
   }
 
