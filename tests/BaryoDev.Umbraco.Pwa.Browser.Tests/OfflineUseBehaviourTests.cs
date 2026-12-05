@@ -264,16 +264,23 @@ public class OfflineUseBehaviourTests
     private static Task Settle(IPage page) => page.WaitForTimeoutAsync(1500);
 
     /// <summary>The worker's answer to the shell-version question, as the client script asks it.</summary>
-    private static async Task<JsonElement> Ask(IPage page) =>
-        await page.EvaluateAsync<JsonElement>(
+    /// <remarks>
+    /// Returned as JSON text: an object handed back to .NET picks up Playwright's own "$id" key,
+    /// which would fail the allowed-keys check for a reason the worker had nothing to do with.
+    /// </remarks>
+    private static async Task<JsonElement> Ask(IPage page)
+    {
+        var text = await page.EvaluateAsync<string>(
             """
             () => new Promise((resolve, reject) => {
               const channel = new MessageChannel();
-              channel.port1.onmessage = (e) => resolve(e.data);
+              channel.port1.onmessage = (e) => resolve(JSON.stringify(e.data));
               navigator.serviceWorker.controller.postMessage({ type: 'shell-version' }, [channel.port2]);
               setTimeout(() => reject(new Error('the worker did not answer')), 5000);
             })
             """);
+        return JsonDocument.Parse(text).RootElement.Clone();
+    }
 
     private static async Task<JsonElement> StoredRecord(IPage page)
     {
