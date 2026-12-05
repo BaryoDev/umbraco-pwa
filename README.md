@@ -263,6 +263,10 @@ It is off by default. Off, nothing new is stored, even for a device already in t
 `TrackInstalls: false` still means nothing is recorded at all. Not to be confused with
 `RetentionDays`, which deletes old rows.
 
+`RetentionDays` deletes devices not seen for that many days. With it at 30 or less, installs that
+stopped opening the app are deleted before they reach the day 30 count, so day 30 retention reads
+higher than it is. Keep `RetentionDays` well above 30 if you read these numbers.
+
 **No IP address, no user agent string, no visitor identity.** The table answers "how many people
 installed this, on what" without becoming a record of who visited.
 

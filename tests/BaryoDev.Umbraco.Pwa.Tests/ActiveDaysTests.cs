@@ -11,7 +11,7 @@ namespace BaryoDev.Umbraco.Pwa.Tests;
 [Collection(UmbracoCollection.Name)]
 public class ActiveDaysTests
 {
-    private static readonly DateTime Today = DateTime.UtcNow.Date;
+    private static DateTime Today => DateTime.UtcNow.Date;
 
     private readonly UmbracoSiteFixture _site;
 
@@ -280,6 +280,25 @@ public class ActiveDaysTests
     }
 
     [Fact]
+    public async Task The_enabled_path_counts_seeded_cohort_rows_and_skips_devices_outside_it()
+    {
+        var service = Service();
+        var before = await service.GetRetentionAsync();
+
+        await InstalledDevice(40, mask: 1L << 8);
+        var outside = NewId();
+        await Service(on: false).ReportAsync(Report(outside));
+
+        var after = await service.GetRetentionAsync();
+
+        after.Cohort.ShouldBe(before.Cohort + 1);
+        after.Day7.Eligible.ShouldBe(before.Day7.Eligible + 1);
+        after.Day7.Retained.ShouldBe(before.Day7.Retained + 1);
+        after.Day30.Eligible.ShouldBe(before.Day30.Eligible + 1);
+        after.Day30.Retained.ShouldBe(before.Day30.Retained);
+    }
+
+    [Fact]
     public void The_option_is_off_by_default()
     {
         new PwaOptions().TrackActiveDays.ShouldBeFalse();
@@ -309,6 +328,26 @@ public class ActiveDaysTests
         result.Day30.Day.ShouldBe(30);
         result.Day30.Eligible.ShouldBe(3);
         result.Day30.Retained.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(30)]
+    public void Day_N_is_retained_by_the_mask_alone_or_by_the_last_launch_alone_and_not_one_day_short(int n)
+    {
+        var now = DateTime.UtcNow;
+        var baseDay = Days(n + 10);
+
+        PwaRetentionDay Of(long mask, DateTime? last) =>
+            (n == 7
+                ? PwaActiveDays.Compute([(baseDay, mask, last)], now).Day7
+                : PwaActiveDays.Compute([(baseDay, mask, last)], now).Day30);
+
+        Of(1L << n, null).Retained.ShouldBe(1);
+        Of(1L << (n - 1), null).Retained.ShouldBe(0);
+        Of(0L, baseDay.AddDays(n)).Retained.ShouldBe(1);
+        Of(0L, baseDay.AddDays(n - 1)).Retained.ShouldBe(0);
+        Of(0L, baseDay.AddDays(n - 1)).Eligible.ShouldBe(1);
     }
 
     [Fact]
@@ -363,6 +402,17 @@ public class ActiveDaysTests
             (Days(31), Bits(1, 2, 3, 4, 5), null),
         ], now);
         odd.MedianActiveDaysFirst30.ShouldBe(3.0);
+
+        // A device exactly 30 days old is eligible: 0, 1, 3, 5 and 8 give a median of 3.
+        var boundary = PwaActiveDays.Compute(
+        [
+            (Days(31), Bits(1, 2, 3), null),
+            (Days(31), Bits(1), null),
+            (Days(31), Bits(1, 2, 3, 4, 5), null),
+            (Days(31), Bits(30, 40), null),
+            (Days(30), Bits(1, 2, 3, 4, 5, 6, 7, 8), null),
+        ], now);
+        boundary.MedianActiveDaysFirst30.ShouldBe(3.0);
 
         var single = PwaActiveDays.Compute([(Days(31), Bits(29, 1), null)], now);
         single.MedianActiveDaysFirst30.ShouldBe(2.0);

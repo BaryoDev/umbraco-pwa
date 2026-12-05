@@ -567,7 +567,7 @@ class BaryoDevPwaDashboard extends Base {
       box.appendChild(
         el(
           "p",
-          "Retention is off. Set BaryoDev:Pwa:TrackActiveDays to true in appsettings to record it.",
+          "Retention is off. Set BaryoDev:Pwa:TrackActiveDays to true in appsettings to record it. It also needs BaryoDev:Pwa:TrackInstalls to be true.",
           "pwa-detail",
         ),
       );

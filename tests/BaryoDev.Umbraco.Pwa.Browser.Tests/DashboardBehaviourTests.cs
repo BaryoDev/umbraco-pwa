@@ -393,9 +393,33 @@ public class DashboardBehaviourTests
             .ShouldContain("Day 30: 1 of 2 installs opened the app again 30 or more days after installing");
         (await box.Locator(".pwa-retention-cohort").InnerTextAsync())
             .ShouldContain("8 installs made since active-day tracking was turned on");
-        (await box.Locator(".pwa-retention-median").InnerTextAsync()).ShouldContain("days 1 to 29");
+        var median = await box.Locator(".pwa-retention-median").InnerTextAsync();
+        median.ShouldContain("days 1 to 29");
+        median.ShouldContain("4.5");
+        median.ShouldContain("installs at least 30 days old");
         (await box.Locator("[title]").CountAsync()).ShouldBe(0);
         (await page.Locator("baryodev-pwa-dashboard .pwa-retention-off").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_missing_median_says_no_install_is_30_days_old_yet()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Retention = new
+            {
+                enabled = true,
+                cohort = 1,
+                day7 = new { day = 7, eligible = 0, retained = 0 },
+                day30 = new { day = 30, eligible = 0, retained = 0 },
+                medianActiveDaysFirst30 = (double?)null,
+            },
+        });
+
+        var median = page.Locator("baryodev-pwa-dashboard .pwa-retention-median");
+        await median.WaitForAsync();
+
+        (await median.InnerTextAsync()).ShouldContain("not yet known, no install is 30 days old");
     }
 
     [Fact]
@@ -407,6 +431,7 @@ public class DashboardBehaviourTests
         await off.WaitForAsync();
 
         (await off.InnerTextAsync()).ShouldContain("TrackActiveDays");
+        (await off.InnerTextAsync()).ShouldContain("TrackInstalls");
         (await page.Locator("baryodev-pwa-dashboard .pwa-retention-day7").CountAsync()).ShouldBe(0);
     }
 

@@ -370,9 +370,12 @@ internal class PwaInstallService : IPwaInstallService
         long? activeDayBit = null;
         if (appLaunch)
         {
-            var activeDayBase = db.ExecuteScalar<DateTime?>(
-                $"SELECT activeDayBase FROM {PwaInstallDto.TableName} WHERE deviceId = @0", deviceId);
-            activeDayBit = PwaActiveDays.Bit(activeDayBase, now);
+            var baseSql = scope.SqlContext.Sql()
+                .Select<PwaInstallDto>(x => x.ActiveDayBase)
+                .From<PwaInstallDto>()
+                .Where<PwaInstallDto>(x => x.DeviceId == deviceId);
+            var existing = db.Fetch<PwaInstallDto>(baseSql).FirstOrDefault();
+            activeDayBit = PwaActiveDays.Bit(existing?.ActiveDayBase, now);
         }
 
         var entersOnInsert = trackActiveDays && installed;
