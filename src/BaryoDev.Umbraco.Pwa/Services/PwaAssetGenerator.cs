@@ -368,7 +368,7 @@ function readActivation() {
 }
 
 // Offline use: two counters for the current UTC month, held in memory and written to the meta cache
-// after a short quiet period. Nothing but the month and the two numbers is ever kept.
+// at most one write every two seconds. Nothing but the month and the two numbers is ever kept.
 const FLUSH_MS = 2000;
 const MAX_COUNT = 10000000;
 let usage = null;

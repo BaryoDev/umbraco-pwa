@@ -153,7 +153,7 @@ public class OfflineUseBehaviourTests
     {
         var page = await ControlledPage(CountingEntry);
         await CountOffline(page, 2);
-        // The debounce is two seconds.
+        // The worker writes at most once every two seconds.
         await page.WaitForTimeoutAsync(3000);
         var stored = await StoredRecord(page);
         var served = stored.GetProperty("cacheServed").GetInt32();
