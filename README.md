@@ -249,8 +249,8 @@ is recorded at all.
 ### Retention: did the install stick (opt-in)
 
 With `TrackActiveDays` set to `true` the server keeps three more values on the row of each device in
-the cohort: the install day (UTC midnight), one bit per day since install for 63 days, and the time
-of the last app launch. Nothing is stored per visit: several launches on one day leave exactly the
+the cohort: the install day (UTC midnight), one bit per day for days 1 to 62 after the install, and the
+time of the last app launch. Nothing is stored per visit: several launches on one day leave exactly the
 same bit, so a sequence of visits cannot be rebuilt. The generated JavaScript does not change, and
 the server uses the report it already gets per launch.
 
@@ -259,6 +259,9 @@ the server uses the report it already gets per launch.
   values stay empty.
 - **App launch:** a report whose display mode is `standalone` or `minimal-ui` (or `fullscreen` when
   `Manifest.Display` is `fullscreen`). A browser-tab visit by an installed device does not count.
+  The report a browser sends when the app is installed from a tab arrives as `standalone`, so a
+  device already in the cohort that installs again from a tab is counted as opening the app that
+  day.
 - **Day 7 and day 30:** of the cohort installs that are at least 7 (or 30) days old, how many opened
   the app on day 7 (or 30) or any later day. The install day itself always counts as active and is
   not used. The dashboard also shows the median number of distinct days opened in days 1 to 29,
@@ -271,7 +274,8 @@ It is off by default. Off, nothing new is stored, even for a device already in t
 `TrackInstalls: false` still means nothing is recorded at all. Not to be confused with
 `RetentionDays`, which deletes old rows.
 
-`RetentionDays` deletes devices not seen for that many days. With it at 30 or less, installs that
+`RetentionDays` deletes devices not seen for that many days (zero, the default, deletes nothing).
+With it between 1 and 30, installs that
 stopped opening the app are deleted before they reach the day 30 count, so day 30 retention reads
 higher than it is. Keep `RetentionDays` well above 30 if you read these numbers.
 

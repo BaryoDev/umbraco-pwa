@@ -45,7 +45,7 @@ public class PwaOptions
     /// show whether installs stick. Off stores nothing new. With <see cref="TrackInstalls"/> off
     /// nothing is recorded whatever this says. Not related to <see cref="RetentionDays"/>, which
     /// deletes old rows. Note that <see cref="RetentionDays"/> deletes devices not seen for that many
-    /// days, so at 30 or less churned installs leave the day 30 count and retention reads high.
+    /// days, so between 1 and 30 churned installs leave the day 30 count and retention reads high.
     /// </summary>
     public bool TrackActiveDays { get; set; }
 
