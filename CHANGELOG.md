@@ -12,6 +12,8 @@ each covers and which test gates it.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-08
+
 ### Added
 
 - An optional notice tells visitors that a new version of the site is ready, with Reload and Dismiss buttons. It is off by default: set `UpdateNotice:Enabled` to `true` to turn it on, and set `Message`, `ButtonText` and `DismissText` if the site is not in English. It never reloads the page on its own ([#11](https://github.com/BaryoDev/umbraco-pwa/issues/11))
@@ -41,7 +43,7 @@ each covers and which test gates it.
 
 ### Security
 
-- Pinned MailKit and MimeKit 4.16.0, MessagePack 3.1.9 and, on net10.0, Microsoft.OpenApi 2.7.5. Umbraco brings older versions with published advisories, and a direct reference is the only way the fix reaches a site that installs this package. A site now resolves at least these versions.
+- Pinned MailKit and MimeKit 4.18.2, MessagePack 3.1.12 and, on net10.0, Microsoft.OpenApi 2.7.5. Umbraco brings older versions with published advisories, and a direct reference is the only way the fix reaches a site that installs this package. A site now resolves at least these versions.
 
 ## [0.7.0] - 2026-11-14
 
@@ -446,7 +448,8 @@ First release.
   offer installation.
 - Support for Umbraco 16, 17 and 18, with CI running the suite against each.
 
-[Unreleased]: https://github.com/BaryoDev/umbraco-pwa/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/BaryoDev/umbraco-pwa/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/BaryoDev/umbraco-pwa/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/BaryoDev/umbraco-pwa/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/BaryoDev/umbraco-pwa/compare/v0.5.4...v0.6.0
 [0.5.4]: https://github.com/BaryoDev/umbraco-pwa/compare/v0.5.3...v0.5.4
