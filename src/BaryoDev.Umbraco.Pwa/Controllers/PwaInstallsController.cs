@@ -52,6 +52,30 @@ public class PwaInstallsController : ManagementApiControllerBase
     public async Task<IActionResult> Funnel(CancellationToken cancellationToken)
         => Ok(await _installs.GetInstallFunnelAsync(cancellationToken));
 
+    /// <summary>Day 7 and day 30 retention of installs made while TrackActiveDays was on.</summary>
+    [HttpGet("installs/retention")]
+    [MapToApiVersion("1.0")]
+    [ProducesResponseType(typeof(PwaRetention), StatusCodes.Status200OK)]
+    public async Task<IActionResult> Retention(CancellationToken cancellationToken)
+        => Ok(await _installs.GetRetentionAsync(cancellationToken));
+
+    /// <summary>
+    /// Offline launches and cache-served requests for one month, yyyy-MM in UTC, default the current
+    /// month. A month that is not in that form is a 400.
+    /// </summary>
+    [HttpGet("installs/offline")]
+    [MapToApiVersion("1.0")]
+    [ProducesResponseType(typeof(PwaOfflineUse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> Offline(
+        [FromQuery] string? month = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(month)) month = null;
+        else if (PwaOfflineMonth.Valid(month) is null) return BadRequest("month must be yyyy-MM.");
+        return Ok(await _installs.GetOfflineUseAsync(month, cancellationToken));
+    }
+
     /// <summary>Installs per week, oldest first, including empty weeks. Weeks is clamped to 1..52.</summary>
     [HttpGet("installs/weekly")]
     [MapToApiVersion("1.0")]

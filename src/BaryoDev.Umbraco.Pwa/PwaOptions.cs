@@ -32,6 +32,24 @@ public class PwaOptions
     public bool TrackInstallFunnel { get; set; }
 
     /// <summary>
+    /// Also count offline launches and requests answered from the cache, per calendar month (UTC).
+    /// Only two numbers and the month are kept: no URLs, paths or per-request data. Off by default.
+    /// With it off the worker counts nothing, the client sends nothing and the server stores
+    /// nothing. With <see cref="TrackInstalls"/> off nothing is recorded whatever this says.
+    /// </summary>
+    public bool TrackOfflineUse { get; set; }
+
+    /// <summary>
+    /// Off by default. On stores, for each device that is first seen installed while this is on, one
+    /// bit per day since install (63 days) and the time of its last app launch, so the dashboard can
+    /// show whether installs stick. Off stores nothing new. With <see cref="TrackInstalls"/> off
+    /// nothing is recorded whatever this says. Not related to <see cref="RetentionDays"/>, which
+    /// deletes old rows. Note that <see cref="RetentionDays"/> deletes devices not seen for that many
+    /// days, so between 1 and 30 churned installs leave the day 30 count and retention reads high.
+    /// </summary>
+    public bool TrackActiveDays { get; set; }
+
+    /// <summary>
     /// Delete rows not seen for this many days. Zero, the default, keeps everything forever.
     /// </summary>
     /// <remarks>

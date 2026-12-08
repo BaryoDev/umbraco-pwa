@@ -186,7 +186,39 @@ app.MapGet("/redirecting-cross-origin-sw.js", (IPwaAssetGenerator generator) =>
         WorkerWithFallback(generator, "/redirecting-cross-origin-fallback"),
         "text/javascript"));
 
+// The offline-use switch is off on this site, as it is by default. These three serve the worker and
+// the client script as they would be with TrackOfflineUse on, and a page that loads them, so a
+// browser test can run the counting without turning it on for the whole site.
+app.MapGet("/counting-sw.js", (IPwaAssetGenerator generator) =>
+    Results.Text(Switched(generator.ServiceWorker(), "const COUNT = false;", "const COUNT = true;"), "text/javascript"));
+
+app.MapGet("/counting-client.js", (IPwaAssetGenerator generator) =>
+    Results.Text(
+        Switched(
+            Switched(generator.Client(), "var USE = false;", "var USE = true;"),
+            "BASE + \"/sw.js\"",
+            "BASE + \"/counting-sw.js\""),
+        "text/javascript"));
+
+app.MapGet("/counting-entry", () =>
+    Results.Text(
+        "<!doctype html><html><head><title>Counting</title></head><body>"
+        + "<script src=\"/counting-client.js\" defer></script></body></html>",
+        "text/html; charset=utf-8"));
+
 await app.RunAsync();
+
+static string Switched(string script, string marker, string replacement)
+{
+    if (!script.Contains(marker))
+    {
+        throw new InvalidOperationException(
+            $"The generated script no longer contains {marker}. The browser tests that switch "
+            + "offline use on would silently run against the ordinary script.");
+    }
+
+    return script.Replace(marker, replacement);
+}
 
 static string WorkerWithFallback(IPwaAssetGenerator generator, string fallback)
 {

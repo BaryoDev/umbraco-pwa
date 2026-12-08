@@ -301,6 +301,185 @@ public class DashboardBehaviourTests
     }
 
     [Fact]
+    public async Task Offline_use_shows_this_months_totals_and_the_platform_split_as_text()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Offline = new
+            {
+                enabled = true,
+                month = "2026-11",
+                offlineLaunches = 1200,
+                cacheServed = 4200,
+                devices = 3,
+                byPlatform = new object[]
+                {
+                    new { platform = "android", offlineLaunches = 1000, cacheServed = 3000 },
+                    new { platform = "<img src=x onerror=window.__xss=1>", offlineLaunches = 200, cacheServed = 1200 },
+                },
+            },
+        });
+
+        var box = page.Locator("baryodev-pwa-dashboard .pwa-offline");
+        await box.Locator(".pwa-offline-total").WaitForAsync();
+
+        var total = await box.Locator(".pwa-offline-total").InnerTextAsync();
+        total.ShouldContain("1,200 offline launches");
+        total.ShouldContain("4,200 requests");
+        total.ShouldContain("2026-11");
+        total.ShouldContain("3 devices");
+        var platforms = box.Locator(".pwa-offline-platform");
+        (await platforms.CountAsync()).ShouldBe(2);
+        (await platforms.Nth(0).InnerTextAsync()).ShouldStartWith("android:");
+        (await platforms.Nth(1).InnerTextAsync()).ShouldContain("<img src=x onerror=window.__xss=1>");
+        (await box.Locator("img").CountAsync()).ShouldBe(0);
+        (await page.EvaluateAsync<bool>("() => window.__xss === undefined")).ShouldBeTrue();
+        (await page.Locator("baryodev-pwa-dashboard .pwa-offline-off").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task With_offline_use_off_one_line_says_how_to_turn_it_on()
+    {
+        var page = await OpenDashboard(new DashboardResponses());
+
+        var off = page.Locator("baryodev-pwa-dashboard .pwa-offline-off");
+        await off.WaitForAsync();
+
+        var text = await off.InnerTextAsync();
+        text.ShouldContain("BaryoDev:Pwa:TrackInstalls");
+        text.ShouldContain("BaryoDev:Pwa:TrackOfflineUse");
+        (await page.Locator("baryodev-pwa-dashboard .pwa-offline-total").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_failed_offline_call_leaves_the_rest_of_the_dashboard_in_place()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            OfflineStatus = 500,
+            Rows = Devices(2),
+            Weekly = new object[] { new { weekStart = "2026-11-23", count = 5 } },
+        });
+
+        var note = page.Locator("baryodev-pwa-dashboard .pwa-offline-unavailable");
+        await note.WaitForAsync();
+
+        (await note.InnerTextAsync()).ShouldContain("Offline use is unavailable.");
+        (await page.Locator("baryodev-pwa-dashboard tbody tr").CountAsync()).ShouldBe(2);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-stats").CountAsync()).ShouldBe(1);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-chart svg").CountAsync()).ShouldBe(1);
+        (await page.Locator("#retry").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Retention_states_its_window_in_each_line_and_the_cohort_size()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Retention = new
+            {
+                enabled = true,
+                cohort = 8,
+                day7 = new { day = 7, eligible = 8, retained = 5 },
+                day30 = new { day = 30, eligible = 2, retained = 1 },
+                medianActiveDaysFirst30 = 4.5,
+            },
+        });
+
+        var box = page.Locator("baryodev-pwa-dashboard .pwa-retention");
+        await box.Locator(".pwa-retention-day7").WaitForAsync();
+
+        (await box.Locator(".pwa-retention-day7").InnerTextAsync())
+            .ShouldContain("Day 7: 5 of 8 installs opened the app again 7 or more days after installing");
+        (await box.Locator(".pwa-retention-day30").InnerTextAsync())
+            .ShouldContain("Day 30: 1 of 2 installs opened the app again 30 or more days after installing");
+        (await box.Locator(".pwa-retention-cohort").InnerTextAsync())
+            .ShouldContain("8 installs made since active-day tracking was turned on");
+        var median = await box.Locator(".pwa-retention-median").InnerTextAsync();
+        median.ShouldContain("days 1 to 29");
+        median.ShouldContain("4.5");
+        median.ShouldContain("installs at least 30 days old");
+        (await box.Locator("[title]").CountAsync()).ShouldBe(0);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-retention-off").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_missing_median_says_no_install_is_30_days_old_yet()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Retention = new
+            {
+                enabled = true,
+                cohort = 1,
+                day7 = new { day = 7, eligible = 0, retained = 0 },
+                day30 = new { day = 30, eligible = 0, retained = 0 },
+                medianActiveDaysFirst30 = (double?)null,
+            },
+        });
+
+        var median = page.Locator("baryodev-pwa-dashboard .pwa-retention-median");
+        await median.WaitForAsync();
+
+        (await median.InnerTextAsync()).ShouldContain("not yet known, no install is 30 days old");
+    }
+
+    [Fact]
+    public async Task With_retention_off_one_line_says_how_to_turn_it_on()
+    {
+        var page = await OpenDashboard(new DashboardResponses());
+
+        var off = page.Locator("baryodev-pwa-dashboard .pwa-retention-off");
+        await off.WaitForAsync();
+
+        (await off.InnerTextAsync()).ShouldContain("TrackActiveDays");
+        (await off.InnerTextAsync()).ShouldContain("TrackInstalls");
+        (await page.Locator("baryodev-pwa-dashboard .pwa-retention-day7").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_failed_retention_call_leaves_the_rest_of_the_dashboard_in_place()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            RetentionStatus = 500,
+            Rows = Devices(2),
+            Weekly = new object[] { new { weekStart = "2026-11-23", count = 5 } },
+        });
+
+        var note = page.Locator("baryodev-pwa-dashboard .pwa-retention-unavailable");
+        await note.WaitForAsync();
+
+        (await note.InnerTextAsync()).ShouldContain("Retention is unavailable.");
+        (await page.Locator("baryodev-pwa-dashboard tbody tr").CountAsync()).ShouldBe(2);
+        (await page.Locator("baryodev-pwa-dashboard .pwa-stats").CountAsync()).ShouldBe(1);
+        (await page.Locator("#retry").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task The_installed_and_active_tiles_state_what_they_count_and_their_window()
+    {
+        var page = await OpenDashboard(new DashboardResponses
+        {
+            Summary = new
+            {
+                installed = 12,
+                totalDevices = 40,
+                activeLast30Days = 9,
+                byPlatform = new Dictionary<string, int> { ["android"] = 12 },
+            },
+        });
+
+        var stats = page.Locator("baryodev-pwa-dashboard .pwa-stats");
+        await stats.WaitForAsync();
+        var text = await stats.InnerTextAsync();
+
+        text.ShouldContain("every browser that ever installed the app; uninstalls cannot be seen");
+        text.ShouldContain("9 of 12 installs seen in the last 30 days");
+        text.ShouldContain("12");
+    }
+
+    [Fact]
     public async Task First_page_shows_the_servers_items_and_the_range_line()
     {
         var page = await OpenDashboard(new DashboardResponses { Rows = Devices(5), PageSize = 2 });
@@ -558,7 +737,7 @@ public class DashboardBehaviourTests
             lock (authHeaders)
             {
                 authHeaders.Add(route.Request.Headers.GetValueOrDefault("authorization"));
-                if (authHeaders.Count == 6)
+                if (authHeaders.Count == 8)
                 {
                     allSent.TrySetResult();
                 }
@@ -570,7 +749,7 @@ public class DashboardBehaviourTests
         await page.GotoAsync("/backoffice-preview.html");
         await allSent.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        authHeaders.Count.ShouldBe(6);
+        authHeaders.Count.ShouldBe(8);
         authHeaders.ShouldAllBe(h => h == "Bearer stub-token");
     }
 
@@ -653,7 +832,11 @@ public class DashboardBehaviourTests
                         ? responses.Shells
                         : url.Contains("/installs/funnel")
                             ? responses.Funnel
-                            : PageOf(responses, url);
+                            : url.Contains("/installs/offline")
+                                ? responses.Offline
+                                : url.Contains("/installs/retention")
+                                    ? responses.Retention
+                                    : PageOf(responses, url);
 
         await route.FulfillAsync(new()
         {
@@ -663,7 +846,11 @@ public class DashboardBehaviourTests
                     ? ss
                     : url.Contains("/installs/funnel") && responses.FunnelStatus is int fs
                         ? fs
-                        : isPage && responses.PageStatus is int ps ? ps : responses.Status,
+                        : url.Contains("/installs/offline") && responses.OfflineStatus is int os
+                            ? os
+                            : url.Contains("/installs/retention") && responses.RetentionStatus is int rs
+                                ? rs
+                                : isPage && responses.PageStatus is int ps ? ps : responses.Status,
             ContentType = "application/json",
             Body = JsonSerializer.Serialize(body, JsonOptions),
         });
@@ -719,6 +906,25 @@ public class DashboardBehaviourTests
         public int? WeeklyStatus { get; init; }
         public int? ShellsStatus { get; init; }
         public object Shells { get; init; } = Array.Empty<object>();
+        public int? RetentionStatus { get; init; }
+        public object Retention { get; init; } = new
+        {
+            enabled = false,
+            cohort = 0,
+            day7 = new { day = 7, eligible = 0, retained = 0 },
+            day30 = new { day = 30, eligible = 0, retained = 0 },
+            medianActiveDaysFirst30 = (double?)null,
+        };
+        public int? OfflineStatus { get; init; }
+        public object Offline { get; init; } = new
+        {
+            enabled = false,
+            month = "2026-11",
+            offlineLaunches = 0,
+            cacheServed = 0,
+            devices = 0,
+            byPlatform = Array.Empty<object>(),
+        };
         public int? FunnelStatus { get; init; }
         public object Funnel { get; init; } = new
         {
