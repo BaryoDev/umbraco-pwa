@@ -95,7 +95,7 @@
 
        Drop each when the lowest supported Umbraco brings a fixed version itself. -->
   <ItemGroup>
-    <PackageReference Include="MailKit" Version="4.16.0" />
+    <PackageReference Include="MailKit" Version="4.18.2" />
     <PackageReference Include="MimeKit" Version="4.18.2" />
     <PackageReference Include="MessagePack" Version="3.1.12" />
   </ItemGroup>
