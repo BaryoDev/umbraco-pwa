@@ -82,6 +82,19 @@ public class DashboardApiTests
     }
 
     [Fact]
+    public async Task Retention_returns_the_shape_the_dashboard_reads()
+    {
+        // The fixture site runs with TrackActiveDays off, as the package does by default.
+        var retention = Body<PwaRetention>(await Controller().Retention(default));
+
+        retention.Enabled.ShouldBeFalse();
+        retention.Cohort.ShouldBe(0);
+        retention.Day7.Day.ShouldBe(7);
+        retention.Day30.Day.ShouldBe(30);
+        retention.MedianActiveDaysFirst30.ShouldBeNull();
+    }
+
+    [Fact]
     public async Task Installs_returns_rows_including_one_just_reported()
     {
         var id = $"row-{Guid.NewGuid():N}";

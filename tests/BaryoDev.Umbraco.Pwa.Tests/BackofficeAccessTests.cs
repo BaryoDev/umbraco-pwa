@@ -16,6 +16,9 @@ public class BackofficeAccessTests
     private const string Summary = "/umbraco/management/api/v1/baryodev/pwa/summary";
     private const string Installs = "/umbraco/management/api/v1/baryodev/pwa/installs";
     private const string Weekly = "/umbraco/management/api/v1/baryodev/pwa/installs/weekly?weeks=12";
+    private const string Funnel = "/umbraco/management/api/v1/baryodev/pwa/installs/funnel";
+    private const string Offline = "/umbraco/management/api/v1/baryodev/pwa/installs/offline";
+    private const string Retention = "/umbraco/management/api/v1/baryodev/pwa/installs/retention";
 
     /// <summary>
     /// The one that costs something to reach. It runs the icon probe, so an unauthenticated
@@ -33,6 +36,9 @@ public class BackofficeAccessTests
     [InlineData(Installs + "?installedOnly=true")]
     [InlineData(Readiness)]
     [InlineData(Weekly)]
+    [InlineData(Funnel)]
+    [InlineData(Offline)]
+    [InlineData(Retention)]
     public async Task An_anonymous_caller_gets_nothing(string path)
     {
         var response = await _site.Client.GetAsync(path);
@@ -86,7 +92,7 @@ public class BackofficeAccessTests
     {
         // A 401 proves the route exists and is guarded. A 404 would mean the dashboard is calling
         // a URL that was never mapped, which looks identical to "no installs yet" in the UI.
-        foreach (var path in new[] { Summary, Installs, Readiness, Weekly })
+        foreach (var path in new[] { Summary, Installs, Readiness, Weekly, Funnel, Offline, Retention })
         {
             var response = await _site.Client.GetAsync(path);
             response.StatusCode.ShouldNotBe(HttpStatusCode.NotFound, $"{path} should be routed");

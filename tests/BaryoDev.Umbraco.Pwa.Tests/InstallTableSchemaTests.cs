@@ -48,6 +48,12 @@ public class InstallTableSchemaTests
         ("promptShownAt", "TEXT", false),
         ("promptOutcome", "TEXT", false),
         ("dismissCount", "INTEGER", false),
+        ("offlineMonth", "TEXT", false),
+        ("offlineLaunches", "INTEGER", false),
+        ("cacheServedCount", "INTEGER", false),
+        ("activeDayBase", "TEXT", false),
+        ("activeDayMask", "INTEGER", false),
+        ("lastLaunchAt", "TEXT", false),
     ];
 
     private List<(string Name, string Type, bool NotNull)> ActualColumns()

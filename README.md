@@ -99,6 +99,8 @@ use the folder of the start url.
 | `TrackInstalls` | `true` | Off leaves the app behaviour and collects nothing |
 | `TrackInstalledOnly` | `false` | On stores nothing until someone actually installs |
 | `TrackInstallFunnel` | `false` | On also records the install funnel (see below). Off sends and stores none of it |
+| `TrackOfflineUse` | `false` | On also counts offline launches and cache-served requests per month (see below). Off counts, sends and stores none of it |
+| `TrackActiveDays` | `false` | On also records, for installs made while it is on, the days since install on which the app was opened (see below). Off stores none of it |
 | `RetentionDays` | `0` | Zero keeps rows forever. Recommended: `400`, which deletes rows not seen for 400 days |
 | `ServeAssets` | `true` | Off if the site already ships its own `sw.js` |
 | `ServiceWorker.Version` | assembly version | Change per deploy to purge stale cached assets |
@@ -208,6 +210,75 @@ device, other browsers, and devices last seen before the funnel was turned on.
 never stored and cannot be counted. With both on, the funnel undercounts dismissals, and the
 dashboard says so.
 
+### Offline use (opt-in)
+
+With `TrackOfflineUse` set to `true` the service worker counts two numbers, and the same row holds
+them for the latest month a device reported:
+
+- `offlineLaunches`: a navigation the network failed to answer and the cache (or the offline
+  fallback) answered. The worker measures this by what happened to the request, not by
+  `navigator.onLine`, which reports true behind a captive portal or a dead connection. A launch with
+  nothing cached is not counted, because nothing was served.
+- `cacheServedCount`: a request the cache answered because the network could not. A cached asset
+  whose background refresh reached the server is not counted. Offline navigations are in both.
+
+The counters are per calendar month in UTC and restart at zero when the month changes. The worker
+keeps them in memory and writes them to its own cache at most once every two seconds, so they
+survive a worker restart. That write is best effort: counts made in the last two seconds before the
+browser stops the worker can be lost, and so can counts whose write the browser refused, until a
+later count writes again. The page sends the last values the worker gave it with the next report, like the shell
+version. On the server a report for the same month keeps the larger values, a newer month replaces
+them and an older month is ignored. The dashboard shows this month's totals and the split by platform.
+
+**No URLs, no paths, no per-request data.** Only the month and the two numbers are stored or sent.
+
+**Limits.** The first report in a new month can still carry the previous month's last stored
+snapshot, because the report sends what the previous launch stored. What is lost is whatever was
+counted after that snapshot was taken. The keep-the-larger rule matters when the counters reset but
+the device id stays, for example when the worker's cache storage is cleared or evicted while
+localStorage survives: the device then undercounts until it passes its earlier total. Clearing all
+site data also removes the device id, so the device comes back as a new row.
+
+It is off by default. With it off the worker counts nothing, the client script sends nothing new and
+the server stores nothing new, even if a client sends it. A worker that is already installed keeps
+its baked-in setting until it updates, so a device that has not fetched the new worker (offline, for
+example) can keep counting locally until it does. The server stores nothing from it once the switch
+is off. `TrackInstalls: false` still means nothing
+is recorded at all.
+
+### Retention: did the install stick (opt-in)
+
+With `TrackActiveDays` set to `true` the server keeps three more values on the row of each device in
+the cohort: the install day (UTC midnight), one bit per day for days 1 to 62 after the install, and the
+time of the last app launch. Nothing is stored per visit: several launches on one day leave exactly the
+same bit, so a sequence of visits cannot be rebuilt. The generated JavaScript does not change, and
+the server uses the report it already gets per launch.
+
+- **Cohort:** a device joins only on the report that marks it installed for the first time while
+  `TrackActiveDays` is on. A device installed before the switch was turned on never joins and its
+  values stay empty.
+- **App launch:** a report whose display mode is `standalone` or `minimal-ui` (or `fullscreen` when
+  `Manifest.Display` is `fullscreen`). A browser-tab visit by an installed device does not count.
+  The report a browser sends when the app is installed from a tab arrives as `standalone`, so a
+  device already in the cohort that installs again from a tab is counted as opening the app that
+  day.
+- **Day 7 and day 30:** of the cohort installs that are at least 7 (or 30) days old, how many opened
+  the app on day 7 (or 30) or any later day. The install day itself always counts as active and is
+  not used. The dashboard also shows the median number of distinct days opened in days 1 to 29,
+  over installs at least 30 days old.
+
+Uninstalls cannot be observed, so the "Installed" count includes every browser that ever installed,
+and an install that was removed shows up as one that stopped opening the app.
+
+It is off by default. Off, nothing new is stored, even for a device already in the cohort.
+`TrackInstalls: false` still means nothing is recorded at all. Not to be confused with
+`RetentionDays`, which deletes old rows.
+
+`RetentionDays` deletes devices not seen for that many days (zero, the default, deletes nothing).
+With it between 1 and 30, installs that
+stopped opening the app are deleted before they reach the day 30 count, so day 30 retention reads
+higher than it is. Keep `RetentionDays` well above 30 if you read these numbers.
+
 **No IP address, no user agent string, no visitor identity.** The table answers "how many people
 installed this, on what" without becoming a record of who visited.
 
@@ -220,6 +291,8 @@ installed this, on what" without becoming a record of who visited.
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/shells` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/funnel` | Settings section |
+| `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/offline?month=yyyy-MM` | Settings section |
+| `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/retention` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/readiness` | Settings section |
 | `GET` | `/manifest.webmanifest`, `/sw.js`, `/baryodev-pwa.js` | anonymous |
 
