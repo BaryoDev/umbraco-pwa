@@ -345,7 +345,9 @@ public class DashboardBehaviourTests
         var off = page.Locator("baryodev-pwa-dashboard .pwa-offline-off");
         await off.WaitForAsync();
 
-        (await off.InnerTextAsync()).ShouldContain("TrackOfflineUse");
+        var text = await off.InnerTextAsync();
+        text.ShouldContain("BaryoDev:Pwa:TrackInstalls");
+        text.ShouldContain("BaryoDev:Pwa:TrackOfflineUse");
         (await page.Locator("baryodev-pwa-dashboard .pwa-offline-total").CountAsync()).ShouldBe(0);
     }
 

@@ -508,7 +508,7 @@ class BaryoDevPwaDashboard extends Base {
       box.appendChild(
         el(
           "p",
-          "Offline use is off. Set BaryoDev:Pwa:TrackOfflineUse to true in appsettings to count it.",
+          "Offline use is off. BaryoDev:Pwa:TrackInstalls and BaryoDev:Pwa:TrackOfflineUse must both be true in appsettings to count it.",
           "pwa-detail",
         ),
       );
