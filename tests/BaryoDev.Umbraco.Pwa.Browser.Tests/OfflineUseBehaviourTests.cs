@@ -55,12 +55,20 @@ public class OfflineUseBehaviourTests
 
         // Cached and offline: answered without the origin.
         _site.DisableNetwork();
-        await page.EvaluateAsync(FetchIcon);
-        await page.WaitForTimeoutAsync(500);
-        var after = await Ask(page);
+        try
+        {
+            await page.EvaluateAsync(FetchIcon);
+            await page.WaitForTimeoutAsync(500);
+            var after = await Ask(page);
 
-        after.GetProperty("cacheServed").GetInt32().ShouldBe(before + 1);
-        after.GetProperty("offlineLaunches").GetInt32().ShouldBe(0);
+            after.GetProperty("cacheServed").GetInt32().ShouldBe(before + 1);
+            after.GetProperty("offlineLaunches").GetInt32().ShouldBe(0);
+        }
+        finally
+        {
+            // The proxy is shared by the whole collection, and not every class turns it back on.
+            _site.EnableNetwork();
+        }
     }
 
     private const string FetchIcon = "async () => { await fetch('/icon-192.png'); }";
@@ -71,9 +79,15 @@ public class OfflineUseBehaviourTests
         await page.EvaluateAsync(FetchIcon);
         await Settle(page);
         _site.DisableNetwork();
-        for (var i = 0; i < times; i++) await page.EvaluateAsync(FetchIcon);
-        await page.WaitForTimeoutAsync(500);
-        _site.EnableNetwork();
+        try
+        {
+            for (var i = 0; i < times; i++) await page.EvaluateAsync(FetchIcon);
+            await page.WaitForTimeoutAsync(500);
+        }
+        finally
+        {
+            _site.EnableNetwork();
+        }
     }
 
     [Fact]
@@ -139,13 +153,20 @@ public class OfflineUseBehaviourTests
         var before = await Ask(page);
 
         _site.DisableNetwork();
-        await page.GotoAsync($"/a-page-nobody-has-opened-{Guid.NewGuid():N}");
-        await WaitForController(page);
-        var after = await Ask(page);
+        try
+        {
+            await page.GotoAsync($"/a-page-nobody-has-opened-{Guid.NewGuid():N}");
+            await WaitForController(page);
+            var after = await Ask(page);
 
-        after.GetProperty("offlineLaunches").GetInt32().ShouldBe(1);
-        after.GetProperty("cacheServed").GetInt32()
-            .ShouldBeGreaterThan(before.GetProperty("cacheServed").GetInt32());
+            after.GetProperty("offlineLaunches").GetInt32().ShouldBe(1);
+            after.GetProperty("cacheServed").GetInt32()
+                .ShouldBeGreaterThan(before.GetProperty("cacheServed").GetInt32());
+        }
+        finally
+        {
+            _site.EnableNetwork();
+        }
     }
 
     [Fact]
