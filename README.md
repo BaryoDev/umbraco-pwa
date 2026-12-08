@@ -223,8 +223,9 @@ them for the latest month a device reported:
 
 The counters are per calendar month in UTC and restart at zero when the month changes. The worker
 keeps them in memory and writes them to its own cache at most once every two seconds, so they
-survive a worker restart, but counts made in the last two seconds before the browser stops the
-worker can be lost. The page sends the last values the worker gave it with the next report, like the shell
+survive a worker restart. That write is best effort: counts made in the last two seconds before the
+browser stops the worker can be lost, and so can counts whose write the browser refused, until a
+later count writes again. The page sends the last values the worker gave it with the next report, like the shell
 version. On the server a report for the same month keeps the larger values, a newer month replaces
 them and an older month is ignored. The dashboard shows this month's totals and the split by platform.
 
