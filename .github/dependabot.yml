@@ -25,8 +25,11 @@ updates:
           - "Verify*"
     # These are pinned only to lift what Umbraco brings past published advisories, so they follow
     # Umbraco's major, not their own. MimeKit 5 is an empty meta-package and breaks Umbraco's
-    # MailKit 4 at startup (#195); the 11.x cryptography packages drop the net9.0 build (#185).
+    # MailKit 4 at startup (#195); the 11.x cryptography packages drop the net9.0 build (#185);
+    # MessagePack 4 removes a type Umbraco's hybrid cache loads, so the site cannot start (#228).
     ignore:
+      - dependency-name: "MessagePack"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "MailKit"
         update-types: ["version-update:semver-major"]
       - dependency-name: "MimeKit"
