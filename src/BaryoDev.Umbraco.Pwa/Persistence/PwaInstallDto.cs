@@ -92,4 +92,20 @@ internal class PwaInstallDto
     [Column("dismissCount")]
     [NullSetting(NullSetting = NullSettings.Null)]
     public int? DismissCount { get; set; }
+
+    /// <summary>The month the offline counters cover, yyyy-MM (UTC).</summary>
+    [Column("offlineMonth")]
+    [Length(7)]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public string? OfflineMonth { get; set; }
+
+    /// <summary>Navigations answered from the cache because the network failed, in that month.</summary>
+    [Column("offlineLaunches")]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public int? OfflineLaunches { get; set; }
+
+    /// <summary>Requests answered from the cache without reaching the origin, in that month.</summary>
+    [Column("cacheServedCount")]
+    [NullSetting(NullSetting = NullSettings.Null)]
+    public int? CacheServedCount { get; set; }
 }

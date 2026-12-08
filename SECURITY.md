@@ -31,6 +31,8 @@ cannot be used to probe which ids exist, and a declined report is indistinguisha
 accepted one. Reports of "the endpoint accepts junk" are expected behaviour; reports that it
 *leaks* something are not.
 
+**The offline-use counters are indicative.** They come from the same anonymous endpoint as `launchCount`, so anyone can send any value, and they are validated and clamped but not authenticated.
+
 **`deviceId` is attacker-controlled and rendered to an administrator.** It arrives from that
 anonymous endpoint and appears in the backoffice dashboard, which is a stored-XSS path. The
 server whitelists and truncates on the way in, and the dashboard escapes every interpolated value
