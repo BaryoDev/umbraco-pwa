@@ -68,12 +68,12 @@ internal sealed class PwaContentChangeHandler :
         if (!Enabled) return;
 
         var moves = notification.MoveInfoCollection
-            .Select(m => (m.Entity.Key, NewPath: m.Entity.Path))
+            .Select(m => (OldPath: m.OriginalPath, NewPath: m.Entity.Path))
             .ToList();
 
         Run(scope =>
         {
-            foreach (var (key, newPath) in moves) Repath(scope, key, newPath);
+            foreach (var (oldPath, newPath) in moves) Repath(scope, oldPath, newPath);
         });
     }
 
@@ -82,7 +82,12 @@ internal sealed class PwaContentChangeHandler :
         if (!Enabled) return;
 
         var keys = notification.MoveInfoCollection.Select(m => m.Entity.Key).Distinct().ToList();
-        Run(scope => Remove(scope, keys, withDescendants: true));
+        var paths = notification.MoveInfoCollection.Select(m => m.OriginalPath).ToList();
+        Run(scope =>
+        {
+            Remove(scope, keys, withDescendants: true);
+            foreach (var path in paths) RemoveUnder(scope, path);
+        });
     }
 
     public void Handle(ContentDeletedNotification notification)
@@ -135,20 +140,29 @@ internal sealed class PwaContentChangeHandler :
         scope.Database.Update(existing);
     }
 
-    // The notification gives the moved node and not its descendants, so the old prefix is the
-    // path this table stored for the node before the move.
-    private static void Repath(IScope scope, Guid key, string newPath)
+    // The notification names the moved node only. Its descendants are the rows under its old path.
+    private static void Repath(IScope scope, string? oldPath, string newPath)
     {
-        var oldPath = StoredPath(scope, key);
         if (string.IsNullOrEmpty(oldPath) || oldPath == newPath) return;
 
-        scope.Database.Execute(
-            $"UPDATE {PwaContentChangeDto.TableName} SET path = CONCAT(@0, SUBSTRING(path, @1, 1000)) " +
-            "WHERE path = @2 OR path LIKE @3",
-            newPath,
-            oldPath.Length + 1,
+        var rows = scope.Database.Fetch<PwaContentChangeDto>(
+            $"SELECT * FROM {PwaContentChangeDto.TableName} WHERE path = @0 OR path LIKE @1",
             oldPath,
             oldPath + ",%");
+
+        foreach (var row in rows)
+        {
+            row.Path = newPath + row.Path[oldPath.Length..];
+            scope.Database.Update(row);
+        }
+    }
+
+    private static void RemoveUnder(IScope scope, string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+
+        scope.Database.Execute(
+            $"DELETE FROM {PwaContentChangeDto.TableName} WHERE path LIKE @0", path + ",%");
     }
 
     private static void Remove(IScope scope, List<Guid> keys, bool withDescendants)
