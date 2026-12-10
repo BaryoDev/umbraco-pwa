@@ -944,6 +944,13 @@ public class InstallPromptTests
         public IDisposable? OnChange(Action<PwaOptions, string?> listener) => null;
     }
 
+    private static PwaAssetGenerator Generator(Action<PwaOptions>? configure = null)
+    {
+        var options = new PwaOptions();
+        configure?.Invoke(options);
+        return new PwaAssetGenerator(new FixedOptions(options));
+    }
+
     [Fact]
     public async Task The_prompt_waits_for_the_browser_to_confirm_the_site_qualifies()
     {
