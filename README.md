@@ -239,6 +239,31 @@ deploy.
   If two editors save at once, the second is told someone else saved first and sees the stored
   values again instead of overwriting them.
 
+### Using a content page as the offline page
+
+The same box has an **Offline page** row. Pick any page of your site and visitors who lose their
+connection see that page instead of `ServiceWorker:NavigationFallback`, so its wording, branding and
+links are content. "Use the default offline page" clears the choice and the appsettings fallback
+applies again. The row uses the backoffice's own page picker when it is loaded, and otherwise takes
+the page's key.
+
+- **The page must be public.** It is stored in the visitor's browser, so a page that is
+  unpublished, in the recycle bin, protected with Umbraco public access (on the page or any page
+  above it), or without a URL on this site is refused, and the error is shown beside the row.
+- **What is precached.** At install the worker stores the page and the stylesheets, scripts and
+  images its HTML names, so it is not unstyled offline. Only files on your own site, at most 30,
+  never the backoffice or anything under `SkipPaths`, and a file that fails to load does not fail
+  the install. A `<base href>`, `srcset` and lazy-load attributes such as `data-src` are not
+  followed. This applies to a configured `NavigationFallback` as well: a site that sets one other
+  than `/` gets the asset precache even if it never picks a page, so its worker text changes on
+  upgrade and browsers install the new worker once. A site that leaves it at the default `/` gets
+  the worker it had before.
+- **When the page goes away** (unpublished, moved to the recycle bin or deleted) the worker quietly
+  goes back to the appsettings fallback. Renaming, moving or republishing the page updates the
+  worker to its new URL, on every server of a load-balanced site. Member protection added to the
+  page or a page above it is noticed when it is saved, and the options are checked again every time
+  they rebuild.
+
 ## What it records
 
 One row per browser, keyed by an id the browser generates for itself:

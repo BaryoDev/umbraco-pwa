@@ -11,7 +11,7 @@ time for a fix before disclosing.
 
 ## Threat model
 
-[THREAT-MODEL.md](THREAT-MODEL.md) names the four trust boundaries, what is enforced at each, and
+[THREAT-MODEL.md](THREAT-MODEL.md) names the five trust boundaries, what is enforced at each, and
 where the thin spots are. It is what a security review should scope from, and it lists the places
 worth attacking first rather than waiting for someone to find them.
 
@@ -35,6 +35,8 @@ that is already stored and one that has never been seen produce the same `202`, 
 cannot be used to probe which ids exist, and a declined report is indistinguishable from an
 accepted one. Reports of "the endpoint accepts junk" are expected behaviour; reports that it
 *leaks* something are not.
+
+**An editor-chosen offline page is cached for every visitor.** It is checked to exist, not be in the recycle bin, not be protected by public access (on itself or an ancestor) and have a published URL, on save, on content and public access notifications, and on every options rebuild. Protection applied by a means that raises no notification is noticed at the next rebuild. See `THREAT-MODEL.md`.
 
 **The offline-use counters are indicative.** They come from the same anonymous endpoint as `launchCount`, so anyone can send any value, and they are validated and clamped but not authenticated.
 

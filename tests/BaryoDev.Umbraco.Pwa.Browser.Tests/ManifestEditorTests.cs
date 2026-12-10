@@ -521,6 +521,125 @@ public class ManifestEditorTests
         await Assertions.Expect(field).ToHaveAttributeAsync("aria-describedby", "pwa-m-startUrl-error");
     }
 
+    private const string PickedPage = "11111111-2222-4333-8444-555555555555";
+
+    [Fact]
+    public async Task The_offline_page_row_shows_the_stored_page_by_name_and_url()
+    {
+        var api = new SettingsApi { OfflineKey = PickedPage };
+        var page = await Open(api);
+
+        (await ValueOf(page, "offlinePage")).ShouldBe(PickedPage);
+        var info = await page.Locator("[data-offline] .pwa-m-offline-info").InnerTextAsync();
+        info.ShouldContain("Offline page");
+        info.ShouldContain("/offline/");
+        (await page.Locator("[data-offline] .pwa-m-offline-clear").IsVisibleAsync()).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task With_no_offline_page_stored_the_row_says_the_default_is_used_and_has_nothing_to_clear()
+    {
+        var page = await Open(new SettingsApi());
+
+        (await page.Locator("[data-offline] .pwa-m-offline-info").InnerTextAsync()).ShouldContain("default offline page");
+        (await ValueOf(page, "offlinePage")).ShouldBe("");
+        (await page.Locator("[data-offline] .pwa-m-offline-clear").IsVisibleAsync()).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task A_save_that_leaves_the_offline_page_alone_does_not_send_it_and_a_changed_one_does()
+    {
+        var api = new SettingsApi();
+        var page = await Open(api);
+
+        await Type(page, "name", "Typed name");
+        await page.Locator("#pwa-m-save").ClickAsync();
+        await api.WaitForCalls("PUT", 1);
+        using (var first = JsonDocument.Parse(api.Calls.Single(c => c.Method == "PUT").Body!))
+        {
+            first.RootElement.TryGetProperty("offlinePage", out _).ShouldBeFalse();
+        }
+
+        await page.Locator("[role=status]").Filter(new() { HasTextString = "Saved." }).WaitForAsync();
+        await Type(page, "offlinePage", PickedPage);
+        await page.Locator("#pwa-m-save").ClickAsync();
+        await api.WaitForCalls("PUT", 2);
+        using var second = JsonDocument.Parse(api.Calls.Last(c => c.Method == "PUT").Body!);
+        second.RootElement.GetProperty("offlinePage").GetProperty("documentKey").GetString().ShouldBe(PickedPage);
+
+        await page.Locator("[data-offline] .pwa-m-offline-info").Filter(new() { HasTextString = "/offline/" }).WaitForAsync();
+    }
+
+    [Fact]
+    public async Task The_use_the_default_control_clears_the_field_and_the_next_save_sends_a_null_key()
+    {
+        var api = new SettingsApi { OfflineKey = PickedPage };
+        var page = await Open(api);
+
+        await page.Locator("[data-offline] .pwa-m-offline-clear").ClickAsync();
+
+        (await ValueOf(page, "offlinePage")).ShouldBe("");
+        (await page.Locator("[data-offline] .pwa-m-offline-clear").IsVisibleAsync()).ShouldBeFalse();
+        await page.Locator("#pwa-m-save").ClickAsync();
+        await api.WaitForCalls("PUT", 1);
+        using var body = JsonDocument.Parse(api.Calls.Single(c => c.Method == "PUT").Body!);
+        body.RootElement.GetProperty("offlinePage").GetProperty("documentKey").ValueKind.ShouldBe(JsonValueKind.Null);
+        await page.Locator("[data-offline] .pwa-m-offline-info").Filter(new() { HasTextString = "default offline page" }).WaitForAsync();
+    }
+
+    [Fact]
+    public async Task A_400_on_the_offline_page_shows_beside_that_row_and_no_other_field()
+    {
+        var api = new SettingsApi();
+        api.Put = _ => (400, new { errors = new[] { new { field = "offlinePage", message = "That page is protected." } } });
+        var page = await Open(api);
+
+        await Type(page, "offlinePage", PickedPage);
+        await page.Locator("#pwa-m-save").ClickAsync();
+
+        var error = page.Locator("[data-offline] .pwa-m-error");
+        await error.WaitForAsync();
+        (await error.InnerTextAsync()).ShouldBe("That page is protected.");
+        (await page.Locator("[data-field] .pwa-m-error").CountAsync()).ShouldBe(0);
+        (await ValueOf(page, "offlinePage")).ShouldBe(PickedPage);
+        await Assertions.Expect(page.Locator("#pwa-m-offlinePage")).ToHaveAttributeAsync("aria-describedby", "pwa-m-offlinePage-error");
+    }
+
+    [Fact]
+    public async Task A_key_that_is_not_a_guid_is_refused_beside_the_row_without_a_request()
+    {
+        var api = new SettingsApi();
+        var page = await Open(api);
+
+        await Type(page, "offlinePage", "not a key");
+        await page.Locator("#pwa-m-save").ClickAsync();
+
+        await page.Locator("[data-offline] .pwa-m-error").WaitForAsync();
+        api.Calls.Count(c => c.Method == "PUT").ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task The_backoffice_document_picker_is_used_when_it_is_defined()
+    {
+        var api = new SettingsApi { OfflineKey = PickedPage };
+        var page = await Open(api, initScript: "customElements.define('umb-input-document', class extends HTMLElement {})");
+
+        (await page.Locator("[data-offline] umb-input-document").CountAsync()).ShouldBe(1);
+        (await page.Locator("[data-offline] uui-input").CountAsync()).ShouldBe(0);
+        (await ValueOf(page, "offlinePage")).ShouldBe(PickedPage);
+
+        var group = page.Locator("[data-offline] .pwa-m-control");
+        await Assertions.Expect(group).ToHaveAttributeAsync("role", "group");
+        await Assertions.Expect(group).ToHaveAttributeAsync("aria-labelledby", "pwa-m-offlinePage-label");
+        await Assertions.Expect(page.Locator("#pwa-m-offlinePage-label")).ToHaveTextAsync("Offline page");
+
+        await Type(page, "offlinePage", "");
+        await page.Locator("#pwa-m-save").ClickAsync();
+        await api.WaitForCalls("PUT", 1);
+        using var body = JsonDocument.Parse(api.Calls.Single(c => c.Method == "PUT").Body!);
+        body.RootElement.GetProperty("offlinePage").GetProperty("documentKey").ValueKind.ShouldBe(JsonValueKind.Null);
+    }
+
     // The preview has no real uui-* elements, so a field is a plain element whose value is a property.
     // The events are dispatched so the editor's own listeners run, as they do for a person typing.
     private static Task Type(IPage page, string key, string value) =>
@@ -540,9 +659,10 @@ public class ManifestEditorTests
         page.EvalOnSelectorAsync<string>(
             $"[data-field={key}] .pwa-m-swatch", "e => getComputedStyle(e).backgroundColor");
 
-    private async Task<IPage> Open(SettingsApi api, string ready = "#pwa-m-save")
+    private async Task<IPage> Open(SettingsApi api, string ready = "#pwa-m-save", string? initScript = null)
     {
         var page = await _site.NewPageAsync();
+        if (initScript is not null) await page.AddInitScriptAsync(initScript);
         await page.RouteAsync("**/manifest-editor-test.html", route => route.FulfillAsync(new()
         {
             ContentType = "text/html",
@@ -559,6 +679,7 @@ public class ManifestEditorTests
         private readonly object _gate = new();
 
         public long Revision { get; set; } = 3;
+        public string? OfflineKey { get; set; }
         public Dictionary<string, string?> Stored { get; } = new();
         public Func<IRequest, (int Status, object Body)>? Put { get; set; }
         public Task? PutGate { get; init; }
@@ -608,6 +729,13 @@ public class ManifestEditorTests
                         stored = Stored.Count == 0 ? null : new Dictionary<string, string?>(Stored),
                         config = Config,
                         effective = Config,
+                        offlinePage = new
+                        {
+                            documentKey = OfflineKey,
+                            name = OfflineKey is null ? null : "Offline page",
+                            url = OfflineKey is null ? null : "/offline/",
+                            resolved = OfflineKey is not null,
+                        },
                     };
                 }
 
@@ -636,6 +764,11 @@ public class ManifestEditorTests
                     foreach (var p in doc.RootElement.GetProperty("manifest").EnumerateObject())
                     {
                         if (p.Value.ValueKind == JsonValueKind.String) Stored[p.Name] = p.Value.GetString();
+                    }
+
+                    if (doc.RootElement.TryGetProperty("offlinePage", out var offline))
+                    {
+                        OfflineKey = offline.GetProperty("documentKey").GetString();
                     }
 
                     Revision++;

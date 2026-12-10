@@ -25,6 +25,7 @@ public class PwaSettingsController : ManagementApiControllerBase
     private readonly IPwaSettingsStore _store;
     private readonly PwaSettingsValidator _validator;
     private readonly IOptionsMonitor<PwaOptions> _options;
+    private readonly IPwaOfflinePageResolver? _offlinePages;
 
     // Resolved from the provider because the store and validator are internal, and a public
     // controller cannot take internal types in its constructor.
@@ -33,6 +34,7 @@ public class PwaSettingsController : ManagementApiControllerBase
         _store = services.GetRequiredService<IPwaSettingsStore>();
         _validator = services.GetRequiredService<PwaSettingsValidator>();
         _options = services.GetRequiredService<IOptionsMonitor<PwaOptions>>();
+        _offlinePages = services.GetService<IPwaOfflinePageResolver>();
     }
 
     /// <summary>The saved fields, the appsettings values and what the manifest uses now.</summary>
@@ -53,7 +55,18 @@ public class PwaSettingsController : ManagementApiControllerBase
             Stored = IsEmpty(saved) ? null : saved,
             Config = From(_validator.Configured()),
             Effective = From(_options.CurrentValue.Manifest),
+            OfflinePage = OfflinePageView(stored.OfflinePage?.DocumentKey),
         });
+    }
+
+    private PwaOfflinePageView OfflinePageView(Guid? key)
+    {
+        if (key is not { } documentKey) return new PwaOfflinePageView();
+
+        var page = _offlinePages?.Resolve(documentKey);
+        return page is { Resolved: true }
+            ? new PwaOfflinePageView { DocumentKey = documentKey, Name = page.Name, Url = page.Url, Resolved = true }
+            : new PwaOfflinePageView { DocumentKey = documentKey };
     }
 
     /// <summary>
@@ -103,13 +116,27 @@ public class PwaSettingsController : ManagementApiControllerBase
             Orientation = Clean(manifest.Orientation),
         };
 
+        // Left out keeps what is stored, which is what a client that only knows the manifest expects.
+        // A given key is checked again now. A stored one is not, since a save of other fields did
+        // not break it.
+        var offlinePage = request.OfflinePage is { } requested
+            ? (requested.DocumentKey is { } key ? new PwaStoredOfflinePage { DocumentKey = key } : null)
+            : current.OfflinePage;
+
         var validation = _validator.Validate(candidate);
-        if (validation.Errors.Count > 0)
+        var errors = new List<PwaSettingsError>(validation.Errors);
+        if (request.OfflinePage is { } checkedPage
+            && _validator.OfflinePageError(checkedPage.DocumentKey) is { } offlineError)
         {
-            return BadRequest(new PwaSettingsErrors { Errors = validation.Errors });
+            errors.Add(offlineError);
         }
 
-        var saved = _store.TrySave(new PwaStoredSettings { Manifest = candidate }, expected);
+        if (errors.Count > 0)
+        {
+            return BadRequest(new PwaSettingsErrors { Errors = errors });
+        }
+
+        var saved = _store.TrySave(new PwaStoredSettings { Manifest = candidate, OfflinePage = offlinePage }, expected);
         if (saved.Conflict)
         {
             return Conflict(new PwaSettingsRevision { Revision = saved.Revision });

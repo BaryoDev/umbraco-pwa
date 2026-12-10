@@ -1,0 +1,312 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Umbraco.Cms.Core;
+using Umbraco.Cms.Core.Cache;
+using Umbraco.Cms.Core.Events;
+using Umbraco.Cms.Core.Models.Entities;
+using Umbraco.Cms.Core.Models.PublishedContent;
+using Umbraco.Cms.Core.Notifications;
+using Umbraco.Cms.Core.Routing;
+using Umbraco.Cms.Core.Models;
+using Umbraco.Cms.Core.Services;
+using Umbraco.Cms.Core.Web;
+
+namespace BaryoDev.Umbraco.Pwa.Services;
+
+/// <summary>
+/// What a chosen offline page is right now. <see cref="PathIds"/> are the ids of the node and its
+/// ancestors, so a change above the node can be told apart from one elsewhere.
+/// </summary>
+internal sealed record PwaOfflinePage(
+    bool Resolved,
+    string? Name,
+    string? Url,
+    string? Problem,
+    IReadOnlyList<int> PathIds);
+
+internal interface IPwaOfflinePageResolver
+{
+    /// <summary>Never throws. A page that cannot be used says why in <see cref="PwaOfflinePage.Problem"/>.</summary>
+    PwaOfflinePage Resolve(Guid documentKey);
+}
+
+/// <summary>
+/// The offline page is served to everyone, signed in or not, so it has to exist, be published, be
+/// open to the public and have a URL on this site. The same rules run on save and on every options
+/// build, because the row can be written by other means and protection can be added later.
+/// </summary>
+internal sealed class PwaOfflinePageResolver : IPwaOfflinePageResolver
+{
+    // Only used to ask for a relative URL. No request is needed for it.
+    private static readonly Uri LocalSite = new("http://localhost/");
+
+    private readonly IServiceScopeFactory _scopes;
+    private readonly ILogger<PwaOfflinePageResolver> _logger;
+
+    // A scope per lookup, so the lifetimes of the Umbraco services used here are not this class's concern.
+    public PwaOfflinePageResolver(IServiceScopeFactory scopes, ILogger<PwaOfflinePageResolver> logger)
+    {
+        _scopes = scopes;
+        _logger = logger;
+    }
+
+    public PwaOfflinePage Resolve(Guid documentKey)
+    {
+        try
+        {
+            using var scope = _scopes.CreateScope();
+            var services = scope.ServiceProvider;
+
+            var content = services.GetRequiredService<IEntityService>().Get(documentKey, UmbracoObjectTypes.Document);
+            if (content is null) return Unusable([], "That page no longer exists.");
+
+            var ids = PathIds(content);
+            if (content.Trashed) return Unusable(ids, "That page is in the recycle bin.");
+
+            // The comma path of the node, as PwaPrivateResponseMiddleware explains, not a URL.
+            if (services.GetRequiredService<IPublicAccessService>().IsProtected(content.Path).Success)
+            {
+                return Unusable(ids, "That page is protected, so visitors who are not signed in could not see it.");
+            }
+
+            // Published is not read from the node: an unpublished page has no published URL.
+            string url;
+            using (services.GetRequiredService<IUmbracoContextFactory>().EnsureUmbracoContext())
+            {
+                url = services.GetRequiredService<IPublishedUrlProvider>()
+                    .GetUrl(documentKey, UrlMode.Relative, null, LocalSite);
+            }
+
+            if (string.IsNullOrWhiteSpace(url) || url == "#" || !PwaAssetGenerator.IsValidImportScript(url))
+            {
+                return Unusable(ids, "That page is not published or has no URL on this site.");
+            }
+
+            return new PwaOfflinePage(true, content.Name, url, null, ids);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The PWA offline page could not be looked up.");
+            return Unusable([], "That page could not be checked just now. Try again in a moment.");
+        }
+    }
+
+    private static PwaOfflinePage Unusable(IReadOnlyList<int> ids, string problem) =>
+        new(false, null, null, problem, ids);
+
+    private static int[] PathIds(IEntitySlim content) =>
+        content.Path.Split(',')
+            .Select(p => int.TryParse(p, out var id) ? id : (int?)null)
+            .Where(id => id is not null)
+            .Select(id => id!.Value)
+            .Append(content.Id)
+            .Distinct()
+            .ToArray();
+}
+
+/// <summary>
+/// Rebuilds the options now and once more shortly after, because Umbraco's own published content,
+/// URL and public access caches may not have caught up when the notification arrives. The second
+/// rebuild is scheduled without the caller's execution context, so no ambient scope follows it onto
+/// a pool thread. A burst shares one, and it never runs once the host is stopping. Nothing here
+/// throws into the caller.
+/// </summary>
+internal sealed class PwaOptionsRebuilder
+{
+    private static readonly TimeSpan Later = TimeSpan.FromSeconds(2);
+
+    private readonly PwaOptionsChangeTokenSource _changeToken;
+    private readonly ILogger<PwaOptionsRebuilder> _logger;
+    private readonly object _gate = new();
+    private Timer? _timer;
+    private bool _stopping;
+
+    public PwaOptionsRebuilder(
+        PwaOptionsChangeTokenSource changeToken,
+        IHostApplicationLifetime lifetime,
+        ILogger<PwaOptionsRebuilder> logger)
+    {
+        _changeToken = changeToken;
+        _logger = logger;
+        lifetime.ApplicationStopping.Register(() =>
+        {
+            lock (_gate)
+            {
+                _stopping = true;
+                _timer?.Dispose();
+                _timer = null;
+            }
+        });
+    }
+
+    public void RebuildNowAndAgain()
+    {
+        Rebuild();
+        Schedule();
+    }
+
+    private void Rebuild()
+    {
+        try
+        {
+            _changeToken.Fire();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The PWA options could not be rebuilt.");
+        }
+    }
+
+    private void Schedule()
+    {
+        try
+        {
+            lock (_gate)
+            {
+                if (_stopping) return;
+
+                if (_timer is not null)
+                {
+                    _timer.Change(Later, Timeout.InfiniteTimeSpan);
+                    return;
+                }
+
+                AsyncFlowControl? suppressed = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.SuppressFlow();
+                try
+                {
+                    _timer = new Timer(_ => OnTimer(), null, Later, Timeout.InfiniteTimeSpan);
+                }
+                finally
+                {
+                    suppressed?.Undo();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The second PWA options rebuild could not be scheduled.");
+        }
+    }
+
+    private void OnTimer()
+    {
+        lock (_gate)
+        {
+            _timer?.Dispose();
+            _timer = null;
+            if (_stopping) return;
+        }
+
+        Rebuild();
+    }
+}
+
+/// <summary>
+/// Remembers which node the last options build used, so a content notification can be told apart
+/// from one that has nothing to do with the offline page.
+/// </summary>
+internal sealed class PwaOfflinePageWatch
+{
+    private readonly PwaOptionsRebuilder _rebuilder;
+    private readonly DistributedCache _distributedCache;
+    private readonly ILogger<PwaOfflinePageWatch> _logger;
+    private sealed record Watched(Guid Key, IReadOnlyList<int> Ids);
+
+    private Watched? _watched;
+
+    public PwaOfflinePageWatch(
+        PwaOptionsRebuilder rebuilder,
+        DistributedCache distributedCache,
+        ILogger<PwaOfflinePageWatch> logger)
+    {
+        _rebuilder = rebuilder;
+        _distributedCache = distributedCache;
+        _logger = logger;
+    }
+
+    public Guid? Key => Volatile.Read(ref _watched)?.Key;
+
+    public void Watch(Guid? key, IReadOnlyList<int> ids) =>
+        Volatile.Write(ref _watched, key is { } k ? new Watched(k, ids) : null);
+
+    /// <summary>True when one of the entities is the watched node or one of its ancestors.</summary>
+    public bool Concerns(IEnumerable<IEntity> entities)
+    {
+        if (Volatile.Read(ref _watched) is not { } watched) return false;
+
+        return entities.Any(e => e.Key == watched.Key || watched.Ids.Contains(e.Id));
+    }
+
+    /// <summary>True when an entry protects the watched node or one of its ancestors.</summary>
+    public bool ConcernsAccess(IEnumerable<PublicAccessEntry> entries)
+    {
+        if (Volatile.Read(ref _watched) is not { } watched) return false;
+
+        return entries.Any(e => watched.Ids.Contains(e.ProtectedNodeId));
+    }
+
+    public void Changed(IEnumerable<IEntity> entities) => Changed(() => Concerns(entities));
+
+    public void AccessChanged(IEnumerable<PublicAccessEntry> entries) => Changed(() => ConcernsAccess(entries));
+
+    // Rebuilds here at once, then once more shortly after. Other servers are told the way a save
+    // tells them. This runs on an editor's publishing thread, so nothing may throw out of it.
+    private void Changed(Func<bool> concerns)
+    {
+        try
+        {
+            if (!concerns()) return;
+
+            _rebuilder.RebuildNowAndAgain();
+            _distributedCache.RefreshAll(PwaSettingsCacheRefresher.UniqueId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The PWA offline page changed but the options could not be rebuilt or other servers told.");
+        }
+    }
+}
+
+/// <summary>
+/// Rebuilds the options when the chosen offline page, or a page above it, is published, unpublished,
+/// moved, trashed or deleted, or when member protection is added or removed on it or above it. Nothing happens for any other node.
+/// </summary>
+internal sealed class PwaOfflinePageHandler(PwaOfflinePageWatch watch) :
+    INotificationHandler<ContentPublishedNotification>,
+    INotificationHandler<ContentUnpublishedNotification>,
+    INotificationHandler<ContentMovedNotification>,
+    INotificationHandler<ContentMovedToRecycleBinNotification>,
+    INotificationHandler<ContentDeletedNotification>,
+    INotificationHandler<PublicAccessEntrySavedNotification>,
+    INotificationHandler<PublicAccessEntryDeletedNotification>
+{
+    public void Handle(ContentPublishedNotification notification) => watch.Changed(notification.PublishedEntities);
+
+    public void Handle(ContentUnpublishedNotification notification) => watch.Changed(notification.UnpublishedEntities);
+
+    public void Handle(ContentMovedNotification notification) =>
+        watch.Changed(notification.MoveInfoCollection.Select(m => m.Entity));
+
+    public void Handle(ContentMovedToRecycleBinNotification notification) =>
+        watch.Changed(notification.MoveInfoCollection.Select(m => m.Entity));
+
+    public void Handle(ContentDeletedNotification notification) => watch.Changed(notification.DeletedEntities);
+
+    public void Handle(PublicAccessEntrySavedNotification notification) => watch.AccessChanged(notification.SavedEntities);
+
+    public void Handle(PublicAccessEntryDeletedNotification notification) => watch.AccessChanged(notification.DeletedEntities);
+}
+
+/// <summary>
+/// Options built before Umbraco's content caches were ready cannot have resolved the page. Firing
+/// once the application has started makes the next read try again.
+/// </summary>
+internal sealed class PwaOfflinePageStartedHandler(PwaOfflinePageWatch watch, PwaOptionsChangeTokenSource changeToken)
+    : INotificationHandler<UmbracoApplicationStartedNotification>
+{
+    public void Handle(UmbracoApplicationStartedNotification notification)
+    {
+        if (watch.Key is not null) changeToken.Fire();
+    }
+}
