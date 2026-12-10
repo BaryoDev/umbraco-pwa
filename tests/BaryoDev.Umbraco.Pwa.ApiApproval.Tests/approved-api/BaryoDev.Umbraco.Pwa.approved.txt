@@ -167,6 +167,7 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public int? DismissCount { get; set; }
         public string DisplayMode { get; set; }
         public bool FunnelOnly { get; set; }
+        public bool InstallEvent { get; set; }
         public bool Installed { get; set; }
         public int? OfflineLaunches { get; set; }
         public string? OfflineMonth { get; set; }

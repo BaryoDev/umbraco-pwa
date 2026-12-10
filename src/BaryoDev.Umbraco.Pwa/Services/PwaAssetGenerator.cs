@@ -863,6 +863,8 @@ self.addEventListener("fetch", (event) => {
       platform: platform(),
       installed: installed
     };
+    // Tells the server this standalone is not a launch of the app.
+    if (forceInstalled) body.installEvent = true;
     // The report never waits for the worker. It carries what the last launch stored, and the
     // worker's answer is kept for the next launch.
     // Only from a controlled page: without a controller the stored values may describe a worker
