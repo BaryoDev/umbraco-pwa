@@ -42,6 +42,7 @@ public static class OfflineFixtureHooks
     private const string SettingsKey = "BaryoDevPwa:Settings";
     private static readonly Guid SettingsRefresher = new("7e3c9a52-4b1d-4f6e-9a0c-5d2b8e61f3a7");
     private static readonly Uri Local = new("http://localhost/");
+    private static Guid _home;
     private static Guid _node;
 
     public static void Map(WebApplication app)
@@ -70,6 +71,22 @@ public static class OfflineFixtureHooks
 
             // Members that are the same in Umbraco 16, 17 and 18: the editing and publishing
             // services to write, the entity service to read.
+            // The first root page answers at "/". A root made before the fixture page keeps that page on a URL of its own.
+            if (_home == Guid.Empty || entities.Get(_home, UmbracoObjectTypes.Document) is null)
+            {
+                var home = await editing.CreateAsync(
+                    new ContentCreateModel
+                    {
+                        ContentTypeKey = types.Get(TypeAlias)!.Key,
+                        ParentKey = null,
+                        Variants = [new VariantModel { Name = "Offline fixture home" }],
+                        Properties = [],
+                    },
+                    Constants.Security.SuperUserKey);
+                _home = home.Result.Content!.Key;
+                await publishing.PublishAsync(_home, [new CulturePublishScheduleModel { Culture = "*" }], Constants.Security.SuperUserKey);
+            }
+
             if (_node == Guid.Empty || entities.Get(_node, UmbracoObjectTypes.Document) is null)
             {
                 var created = await editing.CreateAsync(
