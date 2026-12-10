@@ -23,7 +23,9 @@ internal sealed record PwaOfflinePage(
     string? Name,
     string? Url,
     string? Problem,
-    IReadOnlyList<int> PathIds);
+    IReadOnlyList<int> PathIds,
+    DateTime? Updated = null,
+    bool Failed = false);
 
 internal interface IPwaOfflinePageResolver
 {
@@ -78,19 +80,38 @@ internal sealed class PwaOfflinePageResolver : IPwaOfflinePageResolver
                     .GetUrl(documentKey, UrlMode.Relative, null, LocalSite);
             }
 
-            if (string.IsNullOrWhiteSpace(url) || url == "#" || !PwaAssetGenerator.IsValidImportScript(url))
-            {
-                return Unusable(ids, "That page is not published or has no URL on this site.");
-            }
-
-            return new PwaOfflinePage(true, content.Name, url, null, ids);
+            return Judge(url, content.Name, ids, content.UpdateDate);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "The PWA offline page could not be looked up.");
-            return Unusable([], "That page could not be checked just now. Try again in a moment.");
+            return new PwaOfflinePage(false, null, null, "That page could not be checked just now. Try again in a moment.", [], null, true);
         }
     }
+
+    /// <summary>Decides what the URL Umbraco gave for the page means. Split out so it can be tested without a site.</summary>
+    internal static PwaOfflinePage Judge(string? url, string? name, IReadOnlyList<int> ids, DateTime updated)
+    {
+        if (IsAbsolute(url))
+        {
+            return Unusable(
+                ids,
+                "That page sits under a hostname. The offline page must be reachable at a relative URL on every hostname, so a page under a hostname cannot be used yet.");
+        }
+
+        if (string.IsNullOrWhiteSpace(url) || url == "#" || !PwaAssetGenerator.IsValidImportScript(url))
+        {
+            return Unusable(ids, "That page is not published or has no URL on this site.");
+        }
+
+        return new PwaOfflinePage(true, name, url, null, ids, updated);
+    }
+
+    private static bool IsAbsolute(string? url) =>
+        url is not null
+        && (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || url.StartsWith("//", StringComparison.Ordinal));
 
     private static PwaOfflinePage Unusable(IReadOnlyList<int> ids, string problem) =>
         new(false, null, null, problem, ids);
@@ -145,6 +166,9 @@ internal sealed class PwaOptionsRebuilder
         Rebuild();
         Schedule();
     }
+
+    /// <summary>One rebuild shortly from now, without the immediate one.</summary>
+    public void RebuildLater() => Schedule();
 
     private void Rebuild()
     {
@@ -227,8 +251,27 @@ internal sealed class PwaOfflinePageWatch
 
     public Guid? Key => Volatile.Read(ref _watched)?.Key;
 
-    public void Watch(Guid? key, IReadOnlyList<int> ids) =>
+    private int _retried;
+
+    /// <summary>
+    /// A lookup that failed gets one retry, never a loop: the flag is cleared by a lookup that
+    /// worked or by a change that concerns the page.
+    /// </summary>
+    public void Watch(Guid? key, IReadOnlyList<int> ids, bool failed = false)
+    {
         Volatile.Write(ref _watched, key is { } k ? new Watched(k, ids) : null);
+
+        if (!failed)
+        {
+            Volatile.Write(ref _retried, 0);
+            return;
+        }
+
+        if (key is not null && Interlocked.Exchange(ref _retried, 1) == 0) _rebuilder.RebuildLater();
+    }
+
+    /// <summary>Rebuilds when a content node is chosen, for changes that carry nothing to tell it apart by.</summary>
+    public void SettingsChanged() => Changed(() => Key is not null);
 
     /// <summary>True when one of the entities is the watched node or one of its ancestors.</summary>
     public bool Concerns(IEnumerable<IEntity> entities)
@@ -258,6 +301,7 @@ internal sealed class PwaOfflinePageWatch
         {
             if (!concerns()) return;
 
+            Volatile.Write(ref _retried, 0);
             _rebuilder.RebuildNowAndAgain();
             _distributedCache.RefreshAll(PwaSettingsCacheRefresher.UniqueId);
         }
@@ -279,8 +323,20 @@ internal sealed class PwaOfflinePageHandler(PwaOfflinePageWatch watch) :
     INotificationHandler<ContentMovedToRecycleBinNotification>,
     INotificationHandler<ContentDeletedNotification>,
     INotificationHandler<PublicAccessEntrySavedNotification>,
-    INotificationHandler<PublicAccessEntryDeletedNotification>
+    INotificationHandler<PublicAccessEntryDeletedNotification>,
+    INotificationHandler<DomainSavedNotification>,
+    INotificationHandler<DomainDeletedNotification>,
+    INotificationHandler<LanguageSavedNotification>,
+    INotificationHandler<LanguageDeletedNotification>
 {
+    public void Handle(DomainSavedNotification notification) => watch.SettingsChanged();
+
+    public void Handle(DomainDeletedNotification notification) => watch.SettingsChanged();
+
+    public void Handle(LanguageSavedNotification notification) => watch.SettingsChanged();
+
+    public void Handle(LanguageDeletedNotification notification) => watch.SettingsChanged();
+
     public void Handle(ContentPublishedNotification notification) => watch.Changed(notification.PublishedEntities);
 
     public void Handle(ContentUnpublishedNotification notification) => watch.Changed(notification.UnpublishedEntities);

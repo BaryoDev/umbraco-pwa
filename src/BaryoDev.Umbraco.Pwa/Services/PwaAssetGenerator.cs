@@ -344,6 +344,21 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             : "return caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));";
         var assetFns = precacheAssets ? FallbackAssetScript(J(Under("/umbraco/"))) : string.Empty;
 
+        // Present only for a chosen content page. The hash is the only thing that leaves the server,
+        // so it says "changed" and nothing about when.
+        var revLine = string.Empty;
+        var movedAway = string.Empty;
+        if (sw.NavigationFallbackUpdated is { } updated)
+        {
+            var rev = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                "fallback-rev:" + updated.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture))))
+                .ToLowerInvariant()[..10];
+            revLine = $"const NAV_FALLBACK_REV = \"{rev}\";\n";
+            // A protected page answers an anonymous fetch with a redirect to the sign-in page, whose
+            // HTML must not become the offline page.
+            movedAway = " || new URL(resp.url).pathname !== new URL(NAV_FALLBACK, self.location.origin).pathname";
+        }
+
         var meta = J($"{sw.CachePrefix}-meta");
         var countOn = _options.CurrentValue.TrackInstalls && _options.CurrentValue.TrackOfflineUse ? "true" : "false";
 
@@ -364,6 +379,7 @@ const API = {{api}};
 const API_PREFIX = {{apiPrefix}};
 const SKIP = {{skip}};
 const NAV_FALLBACK = {{navFallback}};
+{{revLine}}const FALLBACK_FETCH_MS = 5000;
 // The most entries a runtime cache keeps. The oldest written are evicted first. The navigation
 // fallback is never evicted.
 const MAX_ENTRIES = 200;
@@ -378,9 +394,10 @@ self.addEventListener("install", (event) => {
   // redirect flag: a redirected response cannot be replayed for a navigation, which is the
   // failure this precache exists to prevent.
   event.waitUntil(
-    fetch(NAV_FALLBACK)
+    // "reload" so the HTTP cache cannot answer with the copy a previous install saw.
+    fetch(NAV_FALLBACK, { cache: "reload", signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(FALLBACK_FETCH_MS) : undefined })
       .then(async (resp) => {
-        if (!cacheable(resp)) return;
+        if (!cacheable(resp){{movedAway}}) return;
 
         // A redirected response cannot be replayed for a navigation under the source URL. Keep
         // that safety rule, but cache an equivalent response whose body and metadata came from the
@@ -944,7 +961,7 @@ async function precacheFallbackAssets(copy) {
     const html = await copy.text();
     await Promise.all(
       fallbackAssetUrls(html).map((href) =>
-        fetch(href, { signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(FALLBACK_ASSET_FETCH_MS) : undefined })
+        fetch(href, { cache: "reload", signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(FALLBACK_ASSET_FETCH_MS) : undefined })
           .then((resp) => (storable(resp) ? putBounded(SHELL, new Request(href), resp) : undefined))
           .catch(() => {}),
       ),

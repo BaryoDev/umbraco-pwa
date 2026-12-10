@@ -273,11 +273,12 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         if (_offlinePages is null) return;
 
         var page = key is { } k ? _offlinePages.Resolve(k) : null;
-        _watch?.Watch(key, page?.PathIds ?? []);
+        _watch?.Watch(key, page?.PathIds ?? [], page?.Failed == true);
 
         if (page is not { Resolved: true, Url: { } url }) return;
 
         target.NavigationFallback = url;
+        target.NavigationFallbackUpdated = page.Updated;
         target.PrecacheFallbackAssets = true;
     }
 

@@ -818,9 +818,64 @@ public class GeneratedAssetTests
 
         worker.ShouldContain("const NAV_FALLBACK = \"/offline\"");
         install.ShouldContain("waitUntil");
-        install.ShouldContain("fetch(NAV_FALLBACK)");
+        install.ShouldContain("fetch(NAV_FALLBACK, { cache: \"reload\"");
+        install.ShouldContain("AbortSignal.timeout(FALLBACK_FETCH_MS)");
         install.ShouldContain("c.put(NAV_FALLBACK, repaired)");
         install.ShouldContain("cacheable(resp)");
+    }
+
+    [Fact]
+    public void The_fallback_asset_fetches_bypass_the_http_cache()
+    {
+        var worker = Generator(o => o.ServiceWorker.NavigationFallback = "/offline").ServiceWorker();
+
+        worker.ShouldContain("fetch(href, { cache: \"reload\"");
+    }
+
+    private static string WorkerUpdated(DateTime? updated) =>
+        Generator(o =>
+        {
+            o.ServiceWorker.NavigationFallback = "/offline";
+            o.ServiceWorker.PrecacheFallbackAssets = updated is not null;
+            o.ServiceWorker.NavigationFallbackUpdated = updated;
+        }).ServiceWorker();
+
+    [Fact]
+    public void A_content_page_puts_a_revision_in_the_worker_and_a_static_fallback_does_not()
+    {
+        var chosen = WorkerUpdated(new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc));
+        var configured = WorkerUpdated(null);
+
+        chosen.ShouldContain("const NAV_FALLBACK_REV = \"");
+        chosen.ShouldContain("new URL(resp.url).pathname !== new URL(NAV_FALLBACK, self.location.origin).pathname");
+        configured.ShouldNotContain("NAV_FALLBACK_REV");
+        configured.ShouldNotContain("resp.url");
+    }
+
+    [Fact]
+    public void A_new_update_date_gives_a_new_worker_and_the_same_date_gives_the_same_worker()
+    {
+        var first = new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+
+        WorkerUpdated(first).ShouldBe(WorkerUpdated(first));
+        WorkerUpdated(first).ShouldNotBe(WorkerUpdated(first.AddSeconds(1)));
+    }
+
+    [Fact]
+    public void The_revision_does_not_reveal_the_update_date()
+    {
+        var worker = WorkerUpdated(new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc));
+
+        worker.ShouldNotContain("2031");
+        worker.ShouldNotContain(new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc).Ticks.ToString());
+    }
+
+    [Fact]
+    public void A_worker_with_no_content_page_has_no_revision_line_at_all()
+    {
+        var plain = Generator(o => o.ServiceWorker.NavigationFallback = "/offline").ServiceWorker();
+
+        WorkerUpdated(null).ShouldBe(plain);
     }
 
     [Fact]

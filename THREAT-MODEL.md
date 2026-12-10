@@ -148,7 +148,10 @@ on itself or any ancestor, and have a published URL. The same checks run when th
 and on every options rebuild. A rebuild is triggered by content publish, unpublish, move, trash and
 delete notifications, by public access saved and deleted notifications for the page or an ancestor,
 and on other servers by the settings cache refresher, each followed by a second rebuild a moment
-later in case Umbraco's caches were behind. A page that fails goes back to the configured fallback.
+later in case Umbraco's caches were behind. Domain and language saved and deleted notifications
+rebuild too. A page that fails goes back to the configured fallback, and a failed lookup is retried
+once. The worker stores the page only if its fetch ends on the same path, so a redirect to a
+sign-in page is never cached, and it carries only a hash of the page's update date.
 
 Thin spot: protection applied by means that raise no notification, such as a direct database edit,
 is noticed at the next rebuild (a restart or any change to the page), not at once. Only Settings

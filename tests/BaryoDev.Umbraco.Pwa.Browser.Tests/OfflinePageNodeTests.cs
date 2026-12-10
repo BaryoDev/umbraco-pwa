@@ -107,6 +107,102 @@ public class OfflinePageNodeTests
         }
     }
 
+    [Fact]
+    public async Task A_republished_page_reaches_an_installed_app_at_its_next_worker_update()
+    {
+        var url = await Pick();
+        try
+        {
+            var page = await Installed();
+            var before = await Revision();
+            _site.DisableNetwork();
+            try
+            {
+                await page.GotoAsync($"/a-page-nobody-has-opened-{Guid.NewGuid():N}");
+                (await page.Locator("#offline-fixture").InnerTextAsync()).ShouldBe("Offline from content");
+            }
+            finally
+            {
+                _site.EnableNetwork();
+            }
+
+            var text = $"Republished {Guid.NewGuid():N}"[..20];
+            using (var http = new HttpClient())
+            {
+                using var response = await http.PostAsync($"{_site.BaseUrl}/test-offline/republish?text={Uri.EscapeDataString(text)}", null);
+                response.EnsureSuccessStatusCode();
+            }
+
+            await WaitForWorker(w => w.Contains("const NAV_FALLBACK_REV") && !w.Contains(before));
+
+            await page.GotoAsync(LiveSiteFixture.EntryPage);
+            await page.EvaluateAsync("async () => { const r = await navigator.serviceWorker.getRegistration(); await r.update(); }");
+            var stored = "";
+            for (var i = 0; i < 100 && !stored.Contains(text); i++)
+            {
+                await Task.Delay(100);
+                stored = await page.EvaluateAsync<string>(
+                    "async (u) => { const r = await caches.match(u); return r ? await r.text() : ''; }", url);
+            }
+
+            stored.ShouldContain(text);
+
+            _site.DisableNetwork();
+            try
+            {
+                await page.GotoAsync($"/a-page-nobody-has-opened-{Guid.NewGuid():N}");
+                (await page.Locator("#offline-fixture").InnerTextAsync()).ShouldBe(text);
+            }
+            finally
+            {
+                _site.EnableNetwork();
+            }
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    [Fact]
+    public async Task A_chosen_page_that_answers_with_a_redirect_is_not_stored_as_the_offline_page()
+    {
+        var url = await Pick();
+        try
+        {
+            await SetRedirect(true);
+            var page = await Installed();
+
+            var cached = await CacheKeys(page);
+            cached.ShouldNotContain(url);
+            cached.ShouldNotContain("/test-offline/login");
+            (await page.EvaluateAsync<bool>("() => navigator.serviceWorker.controller !== null")).ShouldBeTrue();
+
+            await SetRedirect(false);
+            page = await Installed();
+            (await CacheKeys(page)).ShouldContain(url);
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    private async Task SetRedirect(bool on)
+    {
+        using var http = new HttpClient();
+        using var response = await http.PostAsync($"{_site.BaseUrl}/test-offline/redirect?on={(on ? "true" : "false")}", null);
+        response.EnsureSuccessStatusCode();
+    }
+
+    private async Task<string> Revision()
+    {
+        using var http = new HttpClient();
+        var worker = await http.GetStringAsync($"{_site.BaseUrl}/sw.js");
+        var line = worker.Split('\n').Single(l => l.StartsWith("const NAV_FALLBACK_REV"));
+        return line;
+    }
+
     private async Task<string> Pick()
     {
         using var http = new HttpClient();

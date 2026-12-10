@@ -100,11 +100,24 @@ public class PwaOfflinePageTests : IDisposable
             types.CreateAsync(type, Constants.Security.SuperUserKey).GetAwaiter().GetResult().Success.ShouldBeTrue();
         }
 
-        // Pages of this type can sit under each other, for the tests that need a parent.
+        // Pages of this type can sit under each other, for the tests that need a parent, and carry
+        // a text property a republish can change without changing the URL.
         var saved = types.Get(TypeAlias)!;
-        if (saved.AllowedContentTypes?.Any(t => t.Key == saved.Key) == true) return;
+        var hasBody = saved.PropertyTypes.Any(p => p.Alias == "body");
+        var nests = saved.AllowedContentTypes?.Any(t => t.Key == saved.Key) == true;
+        if (hasBody && nests) return;
 
-        saved.AllowedContentTypes = [new ContentTypeSort(saved.Key, 0, TypeAlias)];
+        if (!hasBody)
+        {
+            var textstring = _site.Resolve<IDataTypeService>().GetAsync(Constants.DataTypes.Guids.TextstringGuid)
+                .GetAwaiter().GetResult();
+            saved.AddPropertyType(
+                new PropertyType(_site.Resolve<IShortStringHelper>(), textstring!, "body") { Name = "Body" },
+                "content",
+                "Content");
+        }
+
+        if (!nests) saved.AllowedContentTypes = [new ContentTypeSort(saved.Key, 0, TypeAlias)];
         types.UpdateAsync(saved, Constants.Security.SuperUserKey).GetAwaiter().GetResult().Success.ShouldBeTrue();
     }
 
@@ -445,6 +458,94 @@ public class PwaOfflinePageTests : IDisposable
         var after = Resolver.Resolve(page.Key).Url!;
         after.ShouldNotBe(before);
         (await WorkerAsync()).ShouldContain(FallbackLine(after));
+    }
+
+    private static string RevisionLine(string worker) =>
+        worker.Split('\n').FirstOrDefault(l => l.StartsWith("const NAV_FALLBACK_REV")) ?? "";
+
+    [Fact]
+    public async Task Republishing_the_page_at_the_same_url_changes_the_worker()
+    {
+        var page = Node();
+        await WaitForPage(page);
+        var url = Resolver.Resolve(page.Key).Url!;
+        Choose(page);
+        await WaitForWorker(w => w.Contains(FallbackLine(url)) && RevisionLine(w).Length > 0);
+        var before = RevisionLine(await WorkerAsync());
+
+        Run(_editing.UpdateAsync(
+            page.Key,
+            new ContentUpdateModel
+            {
+                Variants = Named(page.Name!),
+                Properties = [new PropertyValueModel { Alias = "body", Value = $"Changed {Guid.NewGuid():N}" }],
+            },
+            Constants.Security.SuperUserKey)).Success.ShouldBeTrue();
+        PublishNode(page.Key);
+
+        await WaitForWorker(w => RevisionLine(w).Length > 0 && RevisionLine(w) != before);
+        (await WorkerAsync()).ShouldContain(FallbackLine(url));
+    }
+
+    [Fact]
+    public async Task A_page_under_a_hostname_is_refused_with_a_reason_and_a_relative_one_is_accepted()
+    {
+        var page = Node();
+        await WaitForPage(page);
+
+        var absolute = PwaOfflinePageResolver.Judge("https://example.test/offline", page.Name, [page.Id], page.UpdateDate);
+        var relative = PwaOfflinePageResolver.Judge("/offline", page.Name, [page.Id], page.UpdateDate);
+
+        absolute.Resolved.ShouldBeFalse();
+        absolute.Problem.ShouldContain("hostname");
+        absolute.Problem.ShouldContain("relative URL");
+        PwaOfflinePageResolver.Judge("//example.test/offline", page.Name, [page.Id], page.UpdateDate).Resolved.ShouldBeFalse();
+        relative.Resolved.ShouldBeTrue();
+        relative.Updated.ShouldBe(page.UpdateDate);
+    }
+
+    [Fact]
+    public async Task A_lookup_that_failed_is_tried_once_more_and_never_in_a_loop()
+    {
+        var source = new PwaOptionsChangeTokenSource();
+        var fired = 0;
+        using var _ = ChangeToken.OnChange(source.GetChangeToken, () => Interlocked.Increment(ref fired));
+        var overlay = new PwaSettingsOverlay(
+            new FixedStore(new PwaStoredSettings { OfflinePage = new PwaStoredOfflinePage { DocumentKey = Guid.NewGuid() } }),
+            source,
+            new PwaConfiguredManifest(),
+            new FailingResolver(),
+            WatchOver(source));
+
+        overlay.PostConfigure(null, Configured());
+        Volatile.Read(ref fired).ShouldBe(0);
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Volatile.Read(ref fired).ShouldBe(1);
+
+        overlay.PostConfigure(null, Configured());
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Volatile.Read(ref fired).ShouldBe(1);
+    }
+
+    [Fact]
+    public void A_domain_or_language_change_rebuilds_only_when_a_content_page_is_chosen()
+    {
+        var source = new PwaOptionsChangeTokenSource();
+        var watch = WatchOver(source);
+        var token = source.GetChangeToken();
+
+        watch.SettingsChanged();
+        token.HasChanged.ShouldBeFalse();
+
+        watch.Watch(Guid.NewGuid(), []);
+        watch.SettingsChanged();
+        token.HasChanged.ShouldBeTrue();
+    }
+
+    private sealed class FailingResolver : IPwaOfflinePageResolver
+    {
+        public PwaOfflinePage Resolve(Guid documentKey) =>
+            new(false, null, null, "That page could not be checked just now.", [], null, true);
     }
 
     [Theory]

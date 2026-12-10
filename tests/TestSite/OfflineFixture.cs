@@ -17,13 +17,16 @@ using Umbraco.Cms.Web.Common.Controllers;
 // a request for a node of type pwaOfflineFixture to the controller of the same name.
 public class PwaOfflineFixtureController : RenderController
 {
-    public const string Html =
+    public static string Heading = "Offline from content";
+    public static bool RedirectAway;
+
+    public static string Html(string heading) =>
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Offline fixture page</title>"
         + "<link rel=\"stylesheet\" href=\"/offline-fixture.css\">"
         + "<link rel=\"stylesheet\" href=\"/offline-fixture-broken.css\">"
         + "<link rel=\"stylesheet\" href=\"https://cross-origin.invalid/offline-fixture-cross.css\">"
         + "<script src=\"/umbraco/offline-fixture-backoffice.js\"></script></head>"
-        + "<body><h1 id=\"offline-fixture\">Offline from content</h1></body></html>";
+        + "<body><h1 id=\"offline-fixture\">" + heading + "</h1></body></html>";
 
     public PwaOfflineFixtureController(
         ILogger<RenderController> logger,
@@ -33,7 +36,14 @@ public class PwaOfflineFixtureController : RenderController
     {
     }
 
-    public override IActionResult Index() => Content(Html, "text/html; charset=utf-8");
+    // A max-age page, so only a fetch that bypasses the HTTP cache sees a republished body.
+    public override IActionResult Index()
+    {
+        if (RedirectAway) return Redirect("/test-offline/login");
+
+        HttpContext.Response.Headers.CacheControl = "public, max-age=3600";
+        return Content(Html(Heading), "text/html; charset=utf-8");
+    }
 }
 
 // Hooks for the browser tests that need a real content node as the offline page. Mapped only when
@@ -52,6 +62,7 @@ public static class OfflineFixtureHooks
     {
         app.MapPost("/test-offline/pick", async (
             IContentTypeService types,
+            IDataTypeService dataTypes,
             IEntityService entities,
             IContentEditingService editing,
             IContentPublishingService publishing,
@@ -61,15 +72,18 @@ public static class OfflineFixtureHooks
             IKeyValueService keyValues,
             CacheRefresherCollection refreshers) =>
         {
-            if (types.Get(TypeAlias) is null)
+            IContentType type = types.Get(TypeAlias) ?? new ContentType(shortStrings, -1)
             {
-                var type = new ContentType(shortStrings, -1)
-                {
-                    Alias = TypeAlias,
-                    Name = "PWA offline fixture",
-                    AllowedAsRoot = true,
-                };
-                await types.CreateAsync(type, Constants.Security.SuperUserKey);
+                Alias = TypeAlias,
+                Name = "PWA offline fixture",
+                AllowedAsRoot = true,
+            };
+            if (!type.PropertyTypes.Any(p => p.Alias == "body"))
+            {
+                var textstring = await dataTypes.GetAsync(Constants.DataTypes.Guids.TextstringGuid);
+                type.AddPropertyType(new PropertyType(shortStrings, textstring!, "body") { Name = "Body" }, "content", "Content");
+                if (type.HasIdentity) await types.UpdateAsync(type, Constants.Security.SuperUserKey);
+                else await types.CreateAsync(type, Constants.Security.SuperUserKey);
             }
 
             // Members that are the same in Umbraco 16, 17 and 18: the editing and publishing
@@ -122,10 +136,43 @@ public static class OfflineFixtureHooks
             return Results.Json(new { key = _node, url });
         });
 
+        // Changes what the page says and saves and publishes the node again at the same URL.
+        app.MapPost("/test-offline/republish", async (
+            string text,
+            IContentEditingService editing,
+            IContentPublishingService publishing) =>
+        {
+            PwaOfflineFixtureController.Heading = text;
+            var updated = await editing.UpdateAsync(
+                _node,
+                new ContentUpdateModel
+                {
+                    Variants = [new VariantModel { Name = "Offline fixture" }],
+                    Properties = [new PropertyValueModel { Alias = "body", Value = text }],
+                },
+                Constants.Security.SuperUserKey);
+            if (!updated.Success) return Results.Problem("The page could not be updated.");
+
+            await publishing.PublishAsync(_node, [new CulturePublishScheduleModel { Culture = "*" }], Constants.Security.SuperUserKey);
+            return Results.Ok();
+        });
+
+        app.MapPost("/test-offline/redirect", (bool on) =>
+        {
+            PwaOfflineFixtureController.RedirectAway = on;
+            return Results.Ok();
+        });
+
+        app.MapGet("/test-offline/login", () => Results.Content(
+            "<!doctype html><html><head><title>Login fixture</title></head><body>Sign in</body></html>",
+            "text/html; charset=utf-8"));
+
         app.MapGet("/offline-fixture-broken.css", () => Results.StatusCode(500));
 
         app.MapPost("/test-offline/clear", (IKeyValueService keyValues, CacheRefresherCollection refreshers) =>
         {
+            PwaOfflineFixtureController.Heading = "Offline from content";
+            PwaOfflineFixtureController.RedirectAway = false;
             Write(keyValues, refreshers, new { revision = DateTime.UtcNow.Ticks, manifest = new { } });
             return Results.Ok();
         });

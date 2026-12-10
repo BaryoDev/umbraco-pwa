@@ -263,6 +263,15 @@ the page's key.
   worker to its new URL, on every server of a load-balanced site. Member protection added to the
   page or a page above it is noticed when it is saved, and the options are checked again every time
   they rebuild.
+- **A republish reaches installed apps at their next worker update.** The worker carries a short
+  hash of the page's update date, so republishing changes the worker and browsers install it, and
+  the page is fetched again past the HTTP cache. Until then an installed app keeps the copy it has.
+  The install fetch always bypasses the HTTP cache, for a configured fallback too.
+- **A page under a hostname cannot be chosen yet.** The offline page must be reachable at a
+  relative URL on every hostname, so a page Umbraco gives an absolute URL for is refused. A change
+  to domains or languages makes the choice be checked again.
+- **A page that redirects is not stored.** If the page answers with a redirect, for example to a
+  sign-in page, nothing is stored for it.
 
 ## What it records
 
