@@ -243,6 +243,7 @@ public class LiveSiteFixture : IAsyncLifetime
         // it off is built by the test site on demand.
         env["BaryoDev__Pwa__ServiceWorker__ContentSync__Enabled"] = "true";
         env["BaryoDev__Pwa__ServiceWorker__ContentSync__MaxRequestsPerMinute"] = "0";
+        env["BaryoDev__Pwa__ServiceWorker__ContentSync__MinIntervalHours"] = "6";
         env["PwaTestHooks"] = "true";
         // Maps the hooks that create a content node and choose it as the offline page.
         env["PwaTestSite__OfflineHooks"] = "true";

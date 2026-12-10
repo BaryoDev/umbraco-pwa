@@ -43,6 +43,8 @@ anything cached while one person was signed in is readable by whoever uses that 
 The content sync in the worker (off by default) fetches pages with credentials omitted, so it
 never stores a signed-in variant, and caches only what a navigation would cache: the same
 status, `Cache-Control`, `Vary` and redirect rules, the same skipped paths, and a size budget.
+Registering the sync from the client sends nothing to the server: it is a call to the browser, and
+the only request it leads to is the worker asking the changes endpoint.
 
 ## Actors
 

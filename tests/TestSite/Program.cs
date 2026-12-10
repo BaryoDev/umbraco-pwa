@@ -342,6 +342,21 @@ if (builder.Configuration["PwaTestHooks"] == "true")
                 "const SYNC_URL = \"/test-hooks/changes-stub\";"),
             "text/javascript"));
 
+    // The client as it is with ContentSync off, built from the same configuration.
+    app.MapGet("/sync-off-client.js", (IConfiguration configuration) =>
+    {
+        var options = configuration.GetSection(BaryoDev.Umbraco.Pwa.PwaOptions.SectionName)
+            .Get<BaryoDev.Umbraco.Pwa.PwaOptions>() ?? new BaryoDev.Umbraco.Pwa.PwaOptions();
+        options.ServiceWorker.ContentSync.Enabled = false;
+
+        var type = typeof(BaryoDev.Umbraco.Pwa.PwaOptions).Assembly
+            .GetType("BaryoDev.Umbraco.Pwa.Services.PwaAssetGenerator")!;
+        var generator = (IPwaAssetGenerator)Activator.CreateInstance(
+            type, new FixedOptionsMonitor<BaryoDev.Umbraco.Pwa.PwaOptions>(options))!;
+
+        return Results.Text(generator.Client(), "text/javascript");
+    });
+
     // The worker as it is with ContentSync off, built from the same configuration.
     app.MapGet("/sync-off-sw.js", (IConfiguration configuration) =>
     {

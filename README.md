@@ -397,7 +397,8 @@ requests are rejected on shape: `400`, `415` or `413`.
 `ServiceWorker:ContentSync:Enabled` turns on `GET /umbraco/pwa/api/changes?since=<mark>`, which tells
 a browser which public pages were published since it last asked. It is off by default, and while it is
 off the endpoint answers `404` and nothing is recorded. The service worker side is described under
-[Periodic sync in the worker](#periodic-sync-in-the-worker). Nothing registers it yet.
+[Periodic sync in the worker](#periodic-sync-in-the-worker), and the page side under
+[Registering the sync from the page](#registering-the-sync-from-the-page).
 
 ```json
 { "mark": "2026-01-15T09:30:00.0000000Z", "urls": ["/news/spring-update/"], "truncated": false }
@@ -478,8 +479,40 @@ A list longer than the worker's `MaxPages` (an older worker after the option was
 differently: the first `MaxPages` are processed, but no pending batch and no new mark is stored, and the
 next run asks again. Nothing is logged.
 
-Registering the periodic sync from the page is not part of this change and comes with the next one, so
-until then no browser sends the event.
+### Registering the sync from the page
+
+With `ContentSync:Enabled` on, `baryodev-pwa.js` registers the periodic sync once the service worker
+registration resolves, when all of these hold:
+
+- the registration has `periodicSync` (Chromium browsers only);
+- the app is running installed, using the same check as the install reports (`standalone` or
+  `minimal-ui`, or `fullscreen` when the manifest asks for it, or iOS `navigator.standalone`);
+- `navigator.permissions.query({ name: "periodic-background-sync" })` answers `granted`.
+
+It then registers the tag `baryodev-pwa-content` with `minInterval` set to `MinIntervalHours` in
+milliseconds (at least 1 hour). Registration happens after everything else the client does, never
+delays it, writes nothing to the console and sends nothing to the server.
+
+The browser decides when the sync actually fires. Chromium weighs site engagement, so an app the
+visitor rarely opens may never be woken, and `MinIntervalHours` is a floor, not a schedule. Chrome and
+Edge on Android and desktop support it. Safari and Firefox do not, and ignore it: the rest of the
+package is unaffected.
+
+To turn it off, set `ContentSync:Enabled` to `false`. The client then looks for the tag on its next
+load and unregisters it, so browsers that registered earlier stop being woken. It asks for no
+permission. The service worker without the option has no handler and is unchanged.
+
+All options, under `BaryoDev:Pwa:ServiceWorker:ContentSync`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `Enabled` | `false` | Turns on the endpoint, the recording, the worker handler and the registration |
+| `MinIntervalHours` | `24` | Shortest interval the client asks the browser to wait between syncs (at least 1) |
+| `MaxPages` | `20` | Pages listed per answer and cached per run (1 to 50) |
+| `MaxRequestsPerMinute` | `30` | Requests per caller to the endpoint before `429`; `0` turns the limit off |
+
+The readiness check "Content sync" appears while the option is on and warns when `ServeAssets` is off,
+because then this package serves neither the worker nor the client.
 
 ## An install page you can link to
 
