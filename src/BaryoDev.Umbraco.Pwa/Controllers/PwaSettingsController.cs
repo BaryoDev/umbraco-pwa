@@ -39,16 +39,19 @@ public class PwaSettingsController : ManagementApiControllerBase
     [HttpGet("settings")]
     [MapToApiVersion("1.0")]
     [ProducesResponseType(typeof(PwaSettingsView), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public IActionResult Get()
     {
-        var stored = _store.Read();
+        var stored = _store.Read(out var read);
+        if (!read) return Unavailable();
+
         var saved = From(stored.Manifest);
 
         return Ok(new PwaSettingsView
         {
             Revision = stored.Revision,
             Stored = IsEmpty(saved) ? null : saved,
-            Config = From(_validator.Configured().Manifest),
+            Config = From(_validator.Configured()),
             Effective = From(_options.CurrentValue.Manifest),
         });
     }
@@ -62,6 +65,7 @@ public class PwaSettingsController : ManagementApiControllerBase
     [ProducesResponseType(typeof(PwaSettingsSaveResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(PwaSettingsErrors), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(PwaSettingsRevision), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public Task<IActionResult> Put(
         [FromBody] PwaSettingsSaveRequest request,
         CancellationToken cancellationToken) =>
@@ -79,10 +83,12 @@ public class PwaSettingsController : ManagementApiControllerBase
             return Invalid("manifest", "A manifest object is required. Send an object with every field null to clear them all.");
         }
 
-        var current = _store.Read().Revision;
-        if (expected != current)
+        var current = _store.Read(out var read);
+        if (!read) return Unavailable();
+
+        if (expected != current.Revision)
         {
-            return Conflict(new PwaSettingsRevision { Revision = current });
+            return Conflict(new PwaSettingsRevision { Revision = current.Revision });
         }
 
         var candidate = new PwaStoredManifest
@@ -116,11 +122,27 @@ public class PwaSettingsController : ManagementApiControllerBase
     [HttpDelete("settings")]
     [MapToApiVersion("1.0")]
     [ProducesResponseType(typeof(PwaSettingsRevision), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public IActionResult Delete()
     {
+        _store.Read(out var readable);
+        if (!readable) return Unavailable();
+
         _store.Reset();
-        return Ok(new PwaSettingsRevision { Revision = _store.Read().Revision });
+
+        var after = _store.Read(out var read);
+        if (!read) return Unavailable();
+
+        return Ok(new PwaSettingsRevision { Revision = after.Revision });
     }
+
+    private IActionResult Unavailable() =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+        {
+            Status = StatusCodes.Status503ServiceUnavailable,
+            Title = "Settings unavailable",
+            Detail = "The saved settings could not be read just now. Try again in a moment.",
+        });
 
     private IActionResult Invalid(string field, string message) =>
         BadRequest(new PwaSettingsErrors

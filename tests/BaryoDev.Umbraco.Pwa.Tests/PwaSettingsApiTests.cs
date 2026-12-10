@@ -287,11 +287,18 @@ public class PwaSettingsApiTests : IDisposable
     /// </summary>
     private readonly StubFactory _factory = new();
 
-    private PwaSettingsController ControllerFor(Dictionary<string, string?> settings, out PwaOptions options)
+    private PwaSettingsController ControllerFor(
+        Dictionary<string, string?> settings,
+        out PwaOptions options,
+        Action<PwaOptions>? inCode = null,
+        IPwaSettingsStore? store = null)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         options = configuration.GetSection(PwaOptions.SectionName).Get<PwaOptions>()!;
+        inCode?.Invoke(options);
         var monitor = new StaticOptionsMonitor(options);
+        var configured = new PwaConfiguredManifest();
+        configured.Set(options.Manifest);
 
         var readiness = new PwaReadinessService(
             monitor,
@@ -301,9 +308,9 @@ public class PwaSettingsApiTests : IDisposable
             new StubPublicAccess());
 
         var services = new ServiceCollection()
-            .AddSingleton(_store)
+            .AddSingleton(store ?? _store)
             .AddSingleton<IOptionsMonitor<PwaOptions>>(monitor)
-            .AddSingleton(new PwaSettingsValidator(monitor, configuration, readiness))
+            .AddSingleton(new PwaSettingsValidator(monitor, configured, readiness))
             .BuildServiceProvider();
 
         return new PwaSettingsController(services) { ControllerContext = Context() };
@@ -440,6 +447,64 @@ public class PwaSettingsApiTests : IDisposable
         }, CancellationToken.None);
 
         Body<PwaSettingsSaveResult>(result, 200).Warnings.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task A_name_set_only_in_code_does_not_block_a_save_of_another_field_and_shows_as_config()
+    {
+        var settings = Installable();
+        settings.Remove("BaryoDev:Pwa:Manifest:Name");
+        var controller = ControllerFor(settings, out _, o => o.Manifest.Name = "From code");
+
+        var result = await controller.Put(new PwaSettingsSaveRequest
+        {
+            Revision = _store.Read().Revision,
+            Manifest = new PwaManifestSettings { ThemeColor = "#123456" },
+        }, CancellationToken.None);
+
+        Body<PwaSettingsSaveResult>(result, 200);
+        Body<PwaSettingsView>(controller.Get(), 200).Config.Name.ShouldBe("From code");
+    }
+
+    [Fact]
+    public async Task A_read_that_did_not_happen_is_a_503_on_get_put_and_delete()
+    {
+        var unreadable = new UnreadableStore();
+        var controller = ControllerFor(Installable(), out _, store: unreadable);
+
+        var get = controller.Get();
+        var put = await controller.Put(new PwaSettingsSaveRequest
+        {
+            Revision = 0,
+            Manifest = new PwaManifestSettings { ThemeColor = "#123456" },
+        }, CancellationToken.None);
+        var delete = controller.Delete();
+
+        foreach (var result in new[] { get, put, delete })
+        {
+            Body<ProblemDetails>(result, 503).Detail.ShouldNotBeNullOrWhiteSpace();
+        }
+
+        unreadable.Writes.ShouldBe(0);
+    }
+
+    private sealed class UnreadableStore : IPwaSettingsStore
+    {
+        public int Writes { get; private set; }
+
+        public PwaStoredSettings Read(out bool read)
+        {
+            read = false;
+            return new PwaStoredSettings();
+        }
+
+        public PwaSaveResult TrySave(PwaStoredSettings document, long expectedRevision)
+        {
+            Writes++;
+            return new PwaSaveResult(false, 1);
+        }
+
+        public void Reset() => Writes++;
     }
 
     private sealed class StaticOptionsMonitor(PwaOptions value) : IOptionsMonitor<PwaOptions>

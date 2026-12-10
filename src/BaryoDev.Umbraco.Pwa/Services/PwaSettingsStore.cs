@@ -131,7 +131,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
 
             if (!_keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json)))
             {
-                return new PwaSaveResult(true, current.Revision);
+                return new PwaSaveResult(true, Parse(_keyValues.GetValue(Key)).Revision);
             }
 
             result = new PwaSaveResult(false, next.Revision);
@@ -213,13 +213,18 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
     private readonly IPwaSettingsStore _store;
     private readonly PwaOptionsChangeTokenSource _changeToken;
+    private readonly PwaConfiguredManifest _configured;
     private int _retryPending;
     private Timer? _retryTimer;
 
-    public PwaSettingsOverlay(IPwaSettingsStore store, PwaOptionsChangeTokenSource changeToken)
+    public PwaSettingsOverlay(
+        IPwaSettingsStore store,
+        PwaOptionsChangeTokenSource changeToken,
+        PwaConfiguredManifest configured)
     {
         _store = store;
         _changeToken = changeToken;
+        _configured = configured;
     }
 
     /// <summary>How long after a skipped or failed read the options are rebuilt to try again.</summary>
@@ -227,6 +232,8 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
     public void PostConfigure(string? name, PwaOptions options)
     {
+        _configured.Set(options.Manifest);
+
         var stored = _store.Read(out var read);
         if (!read)
         {
@@ -277,6 +284,42 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         if (IsSane(PwaManifestField.Display, stored.Display)) target.Display = stored.Display!;
         if (IsSane(PwaManifestField.StartUrl, stored.StartUrl)) target.StartUrl = stored.StartUrl!;
         if (IsSane(PwaManifestField.Orientation, stored.Orientation)) target.Orientation = stored.Orientation!;
+    }
+}
+
+/// <summary>
+/// The manifest fields the settings screen edits, as every option source except the stored overlay
+/// left them. Replaced whole on each options build.
+/// </summary>
+internal sealed class PwaConfiguredManifest
+{
+    private PwaStoredManifest _values = new();
+
+    public PwaStoredManifest Values => Volatile.Read(ref _values);
+
+    public void Set(PwaManifestOptions m) => Volatile.Write(ref _values, new PwaStoredManifest
+    {
+        Name = m.Name,
+        ShortName = m.ShortName,
+        Description = m.Description,
+        ThemeColor = m.ThemeColor,
+        BackgroundColor = m.BackgroundColor,
+        Display = m.Display,
+        StartUrl = m.StartUrl,
+        Orientation = m.Orientation,
+    });
+
+    public void CopyTo(PwaManifestOptions target)
+    {
+        var v = Values;
+        target.Name = v.Name;
+        target.ShortName = v.ShortName;
+        target.Description = v.Description;
+        target.ThemeColor = v.ThemeColor;
+        target.BackgroundColor = v.BackgroundColor;
+        target.Display = v.Display;
+        target.StartUrl = v.StartUrl;
+        target.Orientation = v.Orientation;
     }
 }
 

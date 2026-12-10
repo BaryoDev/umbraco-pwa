@@ -1,9 +1,13 @@
+using System.Reflection;
 using System.Text.Json;
 using BaryoDev.Umbraco.Pwa.Services;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Shouldly;
+using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Cache;
+using Umbraco.Cms.Core.Scoping;
 using Umbraco.Cms.Core.Services;
 
 namespace BaryoDev.Umbraco.Pwa.Tests;
@@ -69,7 +73,7 @@ public class PwaSettingsOverlayTests
         {
             Revision = 3,
             Manifest = new PwaStoredManifest(),
-        }), new PwaOptionsChangeTokenSource()).PostConfigure(null, options);
+        }), new PwaOptionsChangeTokenSource(), new PwaConfiguredManifest()).PostConfigure(null, options);
 
         JsonSerializer.Serialize(options).ShouldBe(before);
     }
@@ -130,7 +134,7 @@ public class PwaSettingsOverlayTests
     {
         var store = new ScriptedStore { Available = false };
         var source = new PwaOptionsChangeTokenSource();
-        var overlay = new PwaSettingsOverlay(store, source) { RetryDelay = TimeSpan.FromMilliseconds(20) };
+        var overlay = new PwaSettingsOverlay(store, source, new PwaConfiguredManifest()) { RetryDelay = TimeSpan.FromMilliseconds(20) };
         var fired = new TaskCompletionSource();
         source.GetChangeToken().RegisterChangeCallback(_ => fired.TrySetResult(), null);
 
@@ -148,11 +152,32 @@ public class PwaSettingsOverlayTests
     }
 
     [Fact]
+    public void The_configured_values_are_kept_without_the_stored_overlay_even_when_the_read_is_skipped()
+    {
+        var holder = new PwaConfiguredManifest();
+        var overlay = new PwaSettingsOverlay(
+            new ScriptedStore { Available = false }, new PwaOptionsChangeTokenSource(), holder)
+        { RetryDelay = TimeSpan.FromHours(1) };
+        var options = new PwaOptions { Manifest = Configured() };
+
+        overlay.PostConfigure(null, options);
+        holder.Values.Name.ShouldBe("From appsettings");
+
+        var readable = new PwaSettingsOverlay(
+            new ScriptedStore { Available = true }, new PwaOptionsChangeTokenSource(), holder);
+        var next = new PwaOptions { Manifest = Configured() };
+        readable.PostConfigure(null, next);
+
+        next.Manifest.Name.ShouldBe("Stored");
+        holder.Values.Name.ShouldBe("From appsettings");
+    }
+
+    [Fact]
     public void Only_one_retry_is_pending_however_many_reads_fail()
     {
         var store = new ScriptedStore { Available = false };
         var source = new PwaOptionsChangeTokenSource();
-        var overlay = new PwaSettingsOverlay(store, source) { RetryDelay = TimeSpan.FromMilliseconds(100) };
+        var overlay = new PwaSettingsOverlay(store, source, new PwaConfiguredManifest()) { RetryDelay = TimeSpan.FromMilliseconds(100) };
         var fires = 0;
         source.GetChangeToken().RegisterChangeCallback(_ => Interlocked.Increment(ref fires), null);
 
@@ -167,7 +192,7 @@ public class PwaSettingsOverlayTests
     {
         var store = new ScriptedStore { Available = true };
         var source = new PwaOptionsChangeTokenSource();
-        var overlay = new PwaSettingsOverlay(store, source) { RetryDelay = TimeSpan.FromMilliseconds(20) };
+        var overlay = new PwaSettingsOverlay(store, source, new PwaConfiguredManifest()) { RetryDelay = TimeSpan.FromMilliseconds(20) };
         var fires = 0;
         source.GetChangeToken().RegisterChangeCallback(_ => Interlocked.Increment(ref fires), null);
 
@@ -387,6 +412,56 @@ public class PwaSettingsEndToEndTests : IDisposable
         stale.Revision.ShouldBe(saved.Revision);
         _store.Read().Manifest.Name.ShouldBe("First");
         (await ManifestAsync()).GetProperty("name").GetString().ShouldBe("First");
+    }
+
+    [Fact]
+    public void A_save_that_loses_the_compare_returns_the_revision_now_stored()
+    {
+        var keyValues = _site.Resolve<IKeyValueService>();
+        var racing = DispatchProxy.Create<IKeyValueService, RacingKeyValueService>();
+        var proxy = (RacingKeyValueService)(object)racing;
+        proxy.Inner = keyValues;
+        var store = new PwaSettingsStore(
+            racing,
+            _site.Resolve<ICoreScopeProvider>(),
+            _site.Resolve<IRuntimeState>(),
+            _site.Resolve<DistributedCache>(),
+            _site.Resolve<PwaOptionsChangeTokenSource>(),
+            _site.Resolve<ILogger<PwaSettingsStore>>());
+        var start = _store.Read().Revision;
+        proxy.BeforeCompare = () => keyValues.SetValue(
+            PwaSettingsStore.Key,
+            JsonSerializer.Serialize(new { revision = start + 7, manifest = new { name = "Other" } }));
+
+        var result = store.TrySave(Doc(m => m.Name = "Mine"), start);
+
+        result.Conflict.ShouldBeTrue();
+        result.Revision.ShouldBe(start + 7);
+    }
+
+    public class RacingKeyValueService : DispatchProxy
+    {
+        public IKeyValueService Inner { get; set; } = null!;
+        public Action? BeforeCompare { get; set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod!.Name == nameof(IKeyValueService.TrySetValue))
+            {
+                var before = BeforeCompare;
+                BeforeCompare = null;
+                before?.Invoke();
+            }
+
+            try
+            {
+                return targetMethod.Invoke(Inner, args);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                throw ex.InnerException;
+            }
+        }
     }
 
     [Fact]
