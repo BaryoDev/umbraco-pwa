@@ -251,17 +251,16 @@ is recorded at all.
 With `TrackActiveDays` set to `true` the server keeps three more values on the row of each device in
 the cohort: the install day (UTC midnight), one bit per day for days 1 to 62 after the install, and the
 time of the last app launch. Nothing is stored per visit: several launches on one day leave exactly the
-same bit, so a sequence of visits cannot be rebuilt. The generated JavaScript does not change, and
-the server uses the report it already gets per launch.
+same bit, so a sequence of visits cannot be rebuilt. The generated JavaScript only marks the install
+report, and the server uses the report it already gets per launch.
 
 - **Cohort:** a device joins only on the report that marks it installed for the first time while
   `TrackActiveDays` is on. A device installed before the switch was turned on never joins and its
   values stay empty.
 - **App launch:** a report whose display mode is `standalone` or `minimal-ui` (or `fullscreen` when
   `Manifest.Display` is `fullscreen`). A browser-tab visit by an installed device does not count.
-  The report a browser sends when the app is installed from a tab arrives as `standalone`, so a
-  device already in the cohort that installs again from a tab is counted as opening the app that
-  day.
+  The report a browser sends when the app is installed is marked as an install event and is not a
+  launch: it sets no day and does not move the last launch time.
 - **Day 7 and day 30:** of the cohort installs that are at least 7 (or 30) days old, how many opened
   the app on day 7 (or 30) or any later day. The install day itself always counts as active and is
   not used. The dashboard also shows the median number of distinct days opened in days 1 to 29,

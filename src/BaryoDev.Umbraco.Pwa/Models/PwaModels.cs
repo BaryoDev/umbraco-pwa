@@ -43,6 +43,12 @@ public class PwaReportRequest
     /// </summary>
     public bool FunnelOnly { get; set; }
 
+    /// <summary>
+    /// True for the report sent when the browser fires appinstalled. It is never an app launch, so
+    /// it sets no active day and does not move the last launch time.
+    /// </summary>
+    public bool InstallEvent { get; set; }
+
     /// <summary>Month the offline counters cover, yyyy-MM (UTC). Only read with TrackOfflineUse on.</summary>
     public string? OfflineMonth { get; set; }
 
