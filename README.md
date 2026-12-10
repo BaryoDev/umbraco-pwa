@@ -362,7 +362,7 @@ following change.
 { "mark": "2026-01-15T09:30:00.0000000Z", "urls": ["/news/spring-update/"], "truncated": false }
 ```
 
-- **`mark`** is opaque to the caller: send it back as `since` next time. A request with no `since`, or
+- **`mark`** is an opaque cursor: pass it back unchanged as `since`, and do not parse or build one. A request with no `since`, or
   one that is unparseable or in the future, gets no URLs and a new mark, and a `since` older than 30
   days counts as 30 days. When everything after `since` was read, the mark is the server's time minus
   5 seconds, because a publish is stamped before it commits and another server's clock can differ, so
@@ -370,9 +370,7 @@ following change.
 - **`urls`** are paths on the site, oldest publish first, at most `MaxPages` (default 20, never more
   than 50). `truncated` means rows were left unread: call again with the returned mark to get the
   rest. Each request reads at most `MaxPages` times 3 rows, and the mark then points at the last row
-  fully read, stepping back to an earlier time when unread rows share it. If every row read shares
-  one time and more remain at that time, the mark becomes that time anyway so the caller still moves
-  on, and the rest of the rows at that exact time are not reported.
+  read, so pages published together are reached across calls even when there are more than `MaxPages`.
 - **Never returned:** unpublished or trashed pages, pages behind Umbraco public access (the page or any
   ancestor), pages with no URL, anything under the backoffice or a `ServiceWorker:SkipPaths` entry, and
   publish times. All of this is checked against the live content at request time, not when the page was

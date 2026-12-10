@@ -301,25 +301,27 @@ public class ContentChangesEndpointTests
     }
 
     [Fact]
-    public async Task Rows_that_share_one_time_across_the_cut_are_not_lost()
+    public async Task More_pages_than_the_cap_sharing_one_time_are_each_listed_exactly_once()
     {
         _site.ClearRows();
-        var since = DateTime.UtcNow.AddMinutes(-1).ToString("O", CultureInfo.InvariantCulture);
-        var earlier = DateTime.UtcNow.AddSeconds(-30);
+        var mark = DateTime.UtcNow.AddMinutes(-1).ToString("O", CultureInfo.InvariantCulture);
         var shared = DateTime.UtcNow.AddSeconds(-20);
 
         var pages = new List<IContent>();
-        for (var i = 0; i < 5; i++) pages.Add(_site.Publish());
-        for (var i = 0; i < 5; i++) _site.SetPublishedAt(pages[i].Key, i < 2 ? earlier : shared);
+        for (var i = 0; i < 8; i++) pages.Add(_site.Publish());
+        foreach (var page in pages) _site.SetPublishedAt(page.Key, shared);
 
-        // The cap falls after the third page, between rows that share a time.
-        var first = await _site.ChangesListingAsync(since, ContentSyncFixture.UrlOf(pages[2]));
-        first.Truncated.ShouldBeTrue();
+        var seen = new List<string>();
+        for (var call = 0; call < 10; call++)
+        {
+            var answer = await _site.ChangesAsync(mark);
+            seen.AddRange(answer.Urls);
+            mark = answer.Mark;
+            if (!answer.Truncated) break;
+        }
 
-        var second = await _site.ChangesListingAsync(first.Mark, ContentSyncFixture.UrlOf(pages[4]));
-
-        first.Urls.Concat(second.Urls).Distinct().ShouldBe(
-            pages.Select(ContentSyncFixture.UrlOf).ToList(), ignoreOrder: true);
+        seen.Count.ShouldBe(pages.Count);
+        seen.ShouldBe(pages.Select(ContentSyncFixture.UrlOf).ToList(), ignoreOrder: true);
         _site.ClearRows();
     }
 
@@ -336,6 +338,7 @@ public class ContentChangesEndpointTests
         var again = await _site.ChangesAsync(first.Mark);
 
         again.Urls.ShouldContain(ContentSyncFixture.UrlOf(page));
+        first.Mark.ShouldNotContain("~");
         DateTime.Parse(first.Mark, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
             .ShouldBeLessThan(DateTime.UtcNow.AddSeconds(-3));
         _site.ClearRows();

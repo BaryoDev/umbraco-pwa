@@ -78,7 +78,7 @@ public class PwaChangesController : ControllerBase
 
         var urls = new List<string>();
         var truncated = false;
-        var mark = now - Overlap;
+        var mark = new Cursor(now - Overlap, int.MaxValue);
 
         if (TryReadSince(since, now, out var floor))
         {
@@ -105,16 +105,16 @@ public class PwaChangesController : ControllerBase
             }
 
             truncated = consumed < rows.Count;
-            if (truncated) mark = ResumePoint(rows, consumed);
+            if (truncated) mark = new Cursor(rows[consumed - 1].PublishedAt, rows[consumed - 1].Id);
 
             // Never earlier than the caller's own mark.
-            if (mark < floor) mark = floor;
+            if (mark.At < floor.At) mark = floor;
         }
 
         var body = JsonSerializer.Serialize(
             new
             {
-                mark = DateTime.SpecifyKind(mark, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture),
+                mark = Format(mark),
                 urls,
                 truncated,
             },
@@ -123,33 +123,40 @@ public class PwaChangesController : ControllerBase
         return Content(body, "application/json");
     }
 
-    // The latest time the caller can resume from without skipping a row. Rows often share one time,
-    // because a publish with descendants stamps them together, so a time that an unread row also
-    // has is not usable and the previous distinct time is taken. When every consumed row shares the
-    // time of the first unread one there is nothing earlier to step back to, and the mark becomes
-    // that time anyway: the alternative is answering the same rows forever. Unread rows at that
-    // exact time are then not reported.
-    private static DateTime ResumePoint(List<PwaContentChangeDto> rows, int consumed)
+    // The mark: a (publishedAt, row id) cursor. Without an id it means after every row at that time.
+    private readonly record struct Cursor(DateTime At, int Id);
+
+    private static string Format(Cursor c)
     {
-        var firstUnread = rows[consumed].PublishedAt;
-
-        for (var i = consumed - 1; i >= 0; i--)
-        {
-            if (rows[i].PublishedAt < firstUnread) return rows[i].PublishedAt;
-        }
-
-        return rows[consumed - 1].PublishedAt;
+        var time = DateTime.SpecifyKind(c.At, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture);
+        return c.Id == int.MaxValue ? time : time + "~" + c.Id.ToString(CultureInfo.InvariantCulture);
     }
 
-    // A missing, unparseable or future mark means the caller has none. Older than the look-back
-    // window is pulled forward to it.
-    private static bool TryReadSince(string? since, DateTime now, out DateTime floor)
+    // A missing, unparseable or future mark means the caller has none, and so does a bad id. Older
+    // than the look-back window is pulled forward to it.
+    private static bool TryReadSince(string? since, DateTime now, out Cursor floor)
     {
         floor = default;
 
-        if (string.IsNullOrWhiteSpace(since)
-            || !DateTime.TryParse(
-                since,
+        if (string.IsNullOrWhiteSpace(since)) return false;
+
+        var timePart = since;
+        var id = int.MaxValue;
+        var tilde = since.IndexOf('~');
+        if (tilde >= 0)
+        {
+            timePart = since[..tilde];
+            if (!long.TryParse(since[(tilde + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var n)
+                || n < 1)
+            {
+                return false;
+            }
+
+            id = (int)Math.Min(n, int.MaxValue);
+        }
+
+        if (!DateTime.TryParse(
+                timePart,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
                 out var parsed)
@@ -159,18 +166,21 @@ public class PwaChangesController : ControllerBase
         }
 
         var earliest = now.AddDays(-MaxLookBackDays);
-        floor = parsed < earliest ? earliest : parsed;
+        floor = parsed < earliest ? new Cursor(earliest, int.MaxValue) : new Cursor(parsed, id);
         return true;
     }
 
-    private List<PwaContentChangeDto> Candidates(DateTime floor, int limit)
+    private List<PwaContentChangeDto> Candidates(Cursor floor, int limit)
     {
         using var scope = _scopeProvider.CreateScope(autoComplete: true);
+
+        var at = floor.At;
+        var after = floor.Id;
 
         var sql = scope.SqlContext.Sql()
             .Select<PwaContentChangeDto>()
             .From<PwaContentChangeDto>()
-            .Where<PwaContentChangeDto>(x => x.PublishedAt > floor)
+            .Where<PwaContentChangeDto>(x => x.PublishedAt > at || (x.PublishedAt == at && x.Id > after))
             .OrderBy<PwaContentChangeDto>(x => x.PublishedAt)
             .OrderBy<PwaContentChangeDto>(x => x.Id);
 
