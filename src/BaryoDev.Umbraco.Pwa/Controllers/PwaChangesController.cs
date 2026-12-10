@@ -24,7 +24,8 @@ namespace BaryoDev.Umbraco.Pwa.Controllers;
 /// rule is checked against the live node at request time, so a stale row can never list a page
 /// that is trashed, moved under a protected parent or without a URL. At most
 /// <c>MaxPages * 3</c> rows are read per request, oldest first, so a caller that resumes from the
-/// returned mark reaches every row. The response carries no publish times.
+/// returned mark reaches every row. Only rows older than the settle window are read. The response
+/// carries no publish times.
 /// </remarks>
 [ApiController]
 [AllowAnonymous]
@@ -38,11 +39,6 @@ public class PwaChangesController : ControllerBase
     // Bounds the work an anonymous caller can cause when the rows are not listable.
     private const int CandidateFactor = 3;
 
-    // An answer that consumed every row hands back a mark this far in the past: the handler stamps
-    // a row before its transaction commits and another server's clock can differ. A page listed
-    // twice is harmless.
-    private static readonly TimeSpan Overlap = TimeSpan.FromSeconds(5);
-
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly IOptionsMonitor<PwaOptions> _options;
@@ -52,6 +48,7 @@ public class PwaChangesController : ControllerBase
     private readonly IPublicAccessService _publicAccess;
     private readonly IDocumentUrlService _documentUrls;
     private readonly ILanguageService _languages;
+    private readonly PwaChangesSettle _settle;
 
     // Resolved from the provider so the public constructor does not change when a dependency does.
     public PwaChangesController(IServiceProvider services)
@@ -63,6 +60,7 @@ public class PwaChangesController : ControllerBase
         _publicAccess = services.GetRequiredService<IPublicAccessService>();
         _documentUrls = services.GetRequiredService<IDocumentUrlService>();
         _languages = services.GetRequiredService<ILanguageService>();
+        _settle = services.GetRequiredService<PwaChangesSettle>();
     }
 
     [HttpGet("changes")]
@@ -78,7 +76,11 @@ public class PwaChangesController : ControllerBase
 
         var urls = new List<string>();
         var truncated = false;
-        var mark = new Cursor(now - Overlap, int.MaxValue);
+
+        // A row is not eligible until it has settled: its publish has committed and the URL cache
+        // has caught up. Newer rows are returned by a later call.
+        var cutoff = now - _settle.Window;
+        var mark = new Cursor(cutoff, int.MaxValue);
 
         if (TryReadSince(since, now, out var floor))
         {
@@ -86,7 +88,7 @@ public class PwaChangesController : ControllerBase
             var limit = max * CandidateFactor;
 
             // One row more than the limit is fetched only to learn whether rows remain unread.
-            var rows = Candidates(floor, limit + 1);
+            var rows = Candidates(floor, cutoff, limit + 1);
             var read = Math.Min(rows.Count, limit);
             var consumed = 0;
 
@@ -170,7 +172,7 @@ public class PwaChangesController : ControllerBase
         return true;
     }
 
-    private List<PwaContentChangeDto> Candidates(Cursor floor, int limit)
+    private List<PwaContentChangeDto> Candidates(Cursor floor, DateTime cutoff, int limit)
     {
         using var scope = _scopeProvider.CreateScope(autoComplete: true);
 
@@ -180,7 +182,8 @@ public class PwaChangesController : ControllerBase
         var sql = scope.SqlContext.Sql()
             .Select<PwaContentChangeDto>()
             .From<PwaContentChangeDto>()
-            .Where<PwaContentChangeDto>(x => x.PublishedAt > at || (x.PublishedAt == at && x.Id > after))
+            .Where<PwaContentChangeDto>(x => x.PublishedAt <= cutoff
+                && (x.PublishedAt > at || (x.PublishedAt == at && x.Id > after)))
             .OrderBy<PwaContentChangeDto>(x => x.PublishedAt)
             .OrderBy<PwaContentChangeDto>(x => x.Id);
 

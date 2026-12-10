@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using BaryoDev.Umbraco.Pwa.Controllers;
 using BaryoDev.Umbraco.Pwa.Persistence;
 using BaryoDev.Umbraco.Pwa.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -326,22 +327,32 @@ public class ContentChangesEndpointTests
     }
 
     [Fact]
-    public async Task A_page_published_inside_the_overlap_window_before_the_mark_is_listed_again()
+    public async Task A_page_published_inside_the_settle_window_is_listed_by_a_later_call_with_the_first_mark()
     {
         _site.ClearRows();
-        var since = DateTime.UtcNow.AddMinutes(-1).ToString("O", CultureInfo.InvariantCulture);
-        var page = _site.Publish();
+        var settle = _site.Resolve<PwaChangesSettle>();
+        settle.Window = TimeSpan.FromSeconds(3);
 
-        var first = await _site.ChangesListingAsync(since, ContentSyncFixture.UrlOf(page));
-        first.Truncated.ShouldBeFalse();
+        try
+        {
+            var since = DateTime.UtcNow.AddMinutes(-1).ToString("O", CultureInfo.InvariantCulture);
+            var page = _site.Publish();
 
-        var again = await _site.ChangesAsync(first.Mark);
+            var first = await _site.ChangesAsync(since);
+            first.Urls.ShouldBeEmpty();
+            first.Truncated.ShouldBeFalse();
+            first.Mark.ShouldNotContain("~");
 
-        again.Urls.ShouldContain(ContentSyncFixture.UrlOf(page));
-        first.Mark.ShouldNotContain("~");
-        DateTime.Parse(first.Mark, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
-            .ShouldBeLessThan(DateTime.UtcNow.AddSeconds(-3));
-        _site.ClearRows();
+            await Task.Delay(TimeSpan.FromSeconds(3.5));
+
+            var later = await _site.ChangesListingAsync(first.Mark, ContentSyncFixture.UrlOf(page));
+            later.Truncated.ShouldBeFalse();
+        }
+        finally
+        {
+            settle.Window = TimeSpan.Zero;
+            _site.ClearRows();
+        }
     }
 
     [Fact]
@@ -520,6 +531,25 @@ public class ContentChangesOffByDefaultTests
         defaults.MinIntervalHours.ShouldBe(24);
         defaults.MaxPages.ShouldBe(20);
         defaults.MaxRequestsPerMinute.ShouldBe(30);
+    }
+}
+
+/// <summary>A disabled endpoint answers 404 however often it is asked.</summary>
+[Collection(ContentSyncDisabledLimitedCollection.Name)]
+public class ContentChangesDisabledRateLimitTests
+{
+    private readonly ContentSyncDisabledLimitedFixture _site;
+
+    public ContentChangesDisabledRateLimitTests(ContentSyncDisabledLimitedFixture site) => _site = site;
+
+    [Fact]
+    public async Task A_disabled_endpoint_answers_404_to_every_request_past_the_limit()
+    {
+        for (var i = 0; i < 6; i++)
+        {
+            using var response = await _site.Client.GetAsync(ContentSyncFixture.Route(null));
+            response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        }
     }
 }
 

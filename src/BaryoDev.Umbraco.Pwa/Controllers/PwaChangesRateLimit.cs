@@ -18,8 +18,11 @@ internal sealed class PwaChangesRateLimitFilter : IAsyncActionFilter, IDisposabl
 {
     private readonly PwaCallerRateLimiter _limiter;
 
+    private readonly IOptionsMonitor<PwaOptions> _options;
+
     public PwaChangesRateLimitFilter(IOptionsMonitor<PwaOptions> options)
     {
+        _options = options;
         _limiter = new PwaCallerRateLimiter(() => options.CurrentValue.ServiceWorker.ContentSync.MaxRequestsPerMinute);
     }
 
@@ -28,7 +31,8 @@ internal sealed class PwaChangesRateLimitFilter : IAsyncActionFilter, IDisposabl
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
 
-        if (_limiter.IsOff)
+        // Off means the controller answers 404, and that must not cost a permit.
+        if (!_options.CurrentValue.ServiceWorker.ContentSync.Enabled || _limiter.IsOff)
         {
             await next();
             return;

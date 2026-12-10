@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using BaryoDev.Umbraco.Pwa.Controllers;
 using BaryoDev.Umbraco.Pwa.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -54,6 +55,8 @@ public class ContentSyncFixture : UmbracoSiteFixture, IAsyncLifetime
     public new async Task InitializeAsync()
     {
         await base.InitializeAsync();
+
+        Resolve<PwaChangesSettle>().Window = TimeSpan.Zero;
 
         var strings = Resolve<IShortStringHelper>();
         var userKey = Constants.Security.SuperUserKey;
@@ -189,8 +192,26 @@ public class ContentSyncLimitedFixture : UmbracoSiteFixture
     }
 }
 
+/// <summary>The endpoint is off and the limit is two requests a minute.</summary>
+public class ContentSyncDisabledLimitedFixture : UmbracoSiteFixture
+{
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        base.ConfigureWebHost(builder);
+
+        builder.UseSetting("BaryoDev:Pwa:ServiceWorker:ContentSync:Enabled", "false");
+        builder.UseSetting("BaryoDev:Pwa:ServiceWorker:ContentSync:MaxRequestsPerMinute", "2");
+    }
+}
+
 [CollectionDefinition(Name, DisableParallelization = true)]
-public class ContentSyncCollection : ICollectionFixture<ContentSyncFixture>
+public class ContentSyncDisabledLimitedCollection : ICollectionFixture<ContentSyncDisabledLimitedFixture>
+{
+    public const string Name = "umbraco-content-sync-disabled-limited";
+}
+
+[CollectionDefinition(Name, DisableParallelization = true)]
+public class ContentSyncCollection: ICollectionFixture<ContentSyncFixture>
 {
     public const string Name = "umbraco-content-sync";
 }
