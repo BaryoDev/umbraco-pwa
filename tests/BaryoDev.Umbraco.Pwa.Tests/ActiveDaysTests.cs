@@ -25,13 +25,15 @@ public class ActiveDaysTests
     }
 
     private static PwaReportRequest Report(
-        string id, string mode = "standalone", bool installed = false, bool funnelOnly = false) => new()
+        string id, string mode = "standalone", bool installed = false, bool funnelOnly = false,
+        bool installEvent = false) => new()
     {
         DeviceId = id,
         DisplayMode = mode,
         Platform = "android",
         Installed = installed,
         FunnelOnly = funnelOnly,
+        InstallEvent = installEvent,
     };
 
     private static string NewId() => $"active-{Guid.NewGuid():N}";
@@ -171,6 +173,43 @@ public class ActiveDaysTests
 
         var row = Row(id);
         row.ActiveDayBase.ShouldNotBeNull();
+        row.ActiveDayMask.ShouldBe(0);
+        row.LastLaunchAt.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task An_install_event_report_from_a_cohort_device_sets_no_bit_and_leaves_last_launch()
+    {
+        var id = await InstalledDevice(4);
+
+        await Service().ReportAsync(Report(id, installed: true, installEvent: true));
+
+        var row = Row(id);
+        row.ActiveDayMask.ShouldBe(0);
+        row.LastLaunchAt.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task The_same_standalone_report_without_the_install_event_flag_sets_the_bit()
+    {
+        var id = await InstalledDevice(4);
+
+        await Service().ReportAsync(Report(id, installed: true));
+
+        var row = Row(id);
+        row.ActiveDayMask.ShouldBe(1L << 4);
+        row.LastLaunchAt.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task An_install_event_report_still_enters_the_cohort_with_no_last_launch()
+    {
+        var id = NewId();
+
+        await Service().ReportAsync(Report(id, installed: true, installEvent: true));
+
+        var row = Row(id);
+        PwaShellSpread.ToUtc(row.ActiveDayBase)!.Value.ShouldBe(DateTime.SpecifyKind(Today, DateTimeKind.Utc));
         row.ActiveDayMask.ShouldBe(0);
         row.LastLaunchAt.ShouldBeNull();
     }

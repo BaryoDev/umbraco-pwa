@@ -87,6 +87,30 @@ public class ClientBehaviourTests
         again.GetProperty("deviceId").GetString().ShouldBe(deviceId);
     }
 
+    [Fact]
+    public async Task An_appinstalled_event_in_a_tab_sends_a_report_marked_as_an_install_event()
+    {
+        var page = await NewPageAsync(Android);
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+
+        var (body, _) = await ReportFrom(
+            page, () => page.EvaluateAsync("() => window.dispatchEvent(new Event('appinstalled'))"));
+
+        body.GetProperty("installEvent").GetBoolean().ShouldBeTrue();
+        body.GetProperty("installed").GetBoolean().ShouldBeTrue();
+        body.GetProperty("displayMode").GetString().ShouldBe("standalone");
+    }
+
+    [Fact]
+    public async Task A_normal_page_load_sends_no_install_event_field()
+    {
+        var page = await NewPageAsync(Android);
+
+        var (body, _) = await ReportFrom(page, () => page.GotoAsync(LiveSiteFixture.EntryPage));
+
+        body.TryGetProperty("installEvent", out _).ShouldBeFalse();
+    }
+
     private const string BlockLocalStorage =
         "Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } });";
 
