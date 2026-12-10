@@ -19,7 +19,12 @@ worth attacking first rather than waiting for someone to find them.
 
 Worth knowing when judging whether something is a vulnerability here.
 
-**One anonymous endpoint exists.** `POST /umbraco/pwa/api/report` is deliberately unauthenticated,
+**One anonymous endpoint takes input.** (A second, `GET /umbraco/pwa/api/changes`, is off by default,
+lists only pages an anonymous visitor can already open. Its rate limiter keeps the caller's address
+(IPv6 /64) in process memory for the limit window and persists nothing. A truncated answer's mark
+carries the publish time and row id of the last row read, which can belong to a page that was not
+listed, such as a protected page: it reveals that something was published at that time, never which
+page.) `POST /umbraco/pwa/api/report` is deliberately unauthenticated,
 because it is called by every visitor's browser. A well-formed report always returns `202` with no
 body, whether it was stored, rate limited or discarded. A malformed request is rejected on its
 shape instead: `400` for unparseable JSON, `415` for the wrong content type, and `413` for a body

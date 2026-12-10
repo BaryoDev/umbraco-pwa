@@ -358,6 +358,7 @@ installed this, on what" without becoming a record of who visited.
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/retention` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/readiness` | Settings section |
 | `GET` | `/manifest.webmanifest`, `/sw.js`, `/baryodev-pwa.js` | anonymous |
+| `GET` | `/umbraco/pwa/api/changes?since=` | anonymous, off by default (404 until `ServiceWorker:ContentSync:Enabled`) |
 
 If the browser blocks both `localStorage` and `sessionStorage`, the client sends no report, because there is no way to keep one id across page loads.
 
@@ -365,6 +366,47 @@ A well-formed report always returns `202` with no body, whether it was stored or
 is best-effort telemetry, so a client should never retry over it, and an answer that varied with
 the report's content would let an anonymous caller probe which device ids exist. Malformed
 requests are rejected on shape: `400`, `415` or `413`.
+
+## Content changes endpoint
+
+`ServiceWorker:ContentSync:Enabled` turns on `GET /umbraco/pwa/api/changes?since=<mark>`, which tells
+a browser which public pages were published since it last asked. It is off by default, and while it is
+off the endpoint answers `404` and nothing is recorded. Nothing calls it yet: the worker side comes in a
+following change.
+
+```json
+{ "mark": "2026-01-15T09:30:00.0000000Z", "urls": ["/news/spring-update/"], "truncated": false }
+```
+
+- **`mark`** is an opaque cursor: pass it back unchanged as `since`, and do not parse or build one. A request with no `since`, or
+  one that is unparseable or in the future, gets no URLs and a new mark, and a `since` older than 30
+  days counts as 30 days. Only pages published more than 5 seconds ago are read, and a newer page is
+  returned by a later call. That settle window covers the delay between a publish being stamped and
+  committed and the URL cache catching up. It is not a delivery promise: servers whose clocks differ
+  by more than the window can miss a page until its next publish. When everything after `since` was
+  read, the mark is the server's time minus 5 seconds.
+- **`urls`** are paths on the site, oldest publish first, at most `MaxPages` (default 20, never more
+  than 50). `truncated` means rows were left unread: call again with the returned mark to get the
+  rest. Each request reads at most `MaxPages` times 3 rows, and the mark then points at the last row
+  read, so pages published together are reached across calls even when there are more than `MaxPages`.
+  A page is listed once.
+- **Never returned:** unpublished or trashed pages, pages behind Umbraco public access (the page or any
+  ancestor), pages with no URL, anything under the backoffice or a `ServiceWorker:SkipPaths` entry, and
+  publish times. All of this is checked against the live content at request time, not when the page was
+  published. A page with no template is listed and answers `404` when fetched. Variant pages are listed
+  under the default culture's URL only. A page whose URL depends on an assigned domain is left out.
+- **Recording:** a publish writes one row (node key and UTC time) to `BaryoDevPwaContentChange`. Unpublish,
+  trash and delete remove it, and rows older than 30 days are deleted daily. No visitor data is kept.
+- **Limits:** `MaxRequestsPerMinute` (default 30) per caller, then `429` with `Retry-After`. Behind a
+  proxy or CDN the limit is per forwarded address only when the site uses forwarded headers, and
+  otherwise all visitors share one bucket (the report endpoint behaves the same way). The limiter
+  keeps the caller's address (IPv6 /64) in process memory for the limit window and persists
+  nothing. While the endpoint is off, requests take no permit and answer `404`. The
+  response is `Cache-Control: no-store`. `MinIntervalHours` (default 24) is advice for the client.
+
+```json
+{ "BaryoDev": { "Pwa": { "ServiceWorker": { "ContentSync": { "Enabled": true } } } } }
+```
 
 ## An install page you can link to
 

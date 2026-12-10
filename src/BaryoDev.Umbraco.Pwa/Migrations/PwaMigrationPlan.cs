@@ -23,6 +23,8 @@ internal class PwaMigrationPlan : MigrationPlan
 
     public const string ActiveDaysState = "baryodev-pwa-active-days";
 
+    public const string ContentChangeState = "baryodev-pwa-content-change";
+
     public PwaMigrationPlan() : base("BaryoDevPwa")
     {
         From(string.Empty)
@@ -30,7 +32,27 @@ internal class PwaMigrationPlan : MigrationPlan
             .To<AddShellVersionColumns>(ShellVersionState)
             .To<AddInstallFunnelColumns>(InstallFunnelState)
             .To<AddOfflineUseColumns>(OfflineUseState)
-            .To<AddActiveDayColumns>(ActiveDaysState);
+            .To<AddActiveDayColumns>(ActiveDaysState)
+            .To<AddPwaContentChangeTable>(ContentChangeState);
+    }
+}
+
+internal class AddPwaContentChangeTable : AsyncMigrationBase
+{
+    public AddPwaContentChangeTable(IMigrationContext context) : base(context)
+    {
+    }
+
+    protected override Task MigrateAsync()
+    {
+        if (TableExists(PwaContentChangeDto.TableName))
+        {
+            Logger.LogDebug("{Table} already exists, skipping", PwaContentChangeDto.TableName);
+            return Task.CompletedTask;
+        }
+
+        Create.Table<PwaContentChangeDto>().Do();
+        return Task.CompletedTask;
     }
 }
 
