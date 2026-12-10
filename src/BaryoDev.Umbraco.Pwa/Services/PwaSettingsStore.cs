@@ -1,0 +1,332 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
+using Umbraco.Cms.Core;
+using Umbraco.Cms.Core.Cache;
+using Umbraco.Cms.Core.Events;
+using Umbraco.Cms.Core.Notifications;
+using Umbraco.Cms.Core.Scoping;
+using Umbraco.Cms.Core.Services;
+using Umbraco.Cms.Core.Sync;
+
+namespace BaryoDev.Umbraco.Pwa.Services;
+
+/// <summary>
+/// Manifest fields stored in the database. A null field means "use appsettings".
+/// </summary>
+internal sealed class PwaStoredManifest
+{
+    public string? Name { get; set; }
+    public string? ShortName { get; set; }
+    public string? Description { get; set; }
+    public string? ThemeColor { get; set; }
+    public string? BackgroundColor { get; set; }
+    public string? Display { get; set; }
+    public string? StartUrl { get; set; }
+}
+
+internal sealed class PwaStoredSettings
+{
+    public long Revision { get; set; }
+    public PwaStoredManifest Manifest { get; set; } = new();
+}
+
+internal readonly record struct PwaSaveResult(bool Conflict, long Revision);
+
+internal interface IPwaSettingsStore
+{
+    /// <summary>
+    /// The stored document, or an empty one. Never throws. <paramref name="read"/> is false when
+    /// the read was skipped or failed, so the empty document says nothing about what is stored.
+    /// </summary>
+    PwaStoredSettings Read(out bool read);
+
+    PwaStoredSettings Read() => Read(out _);
+
+    /// <summary>
+    /// Saves only when the stored revision is still <paramref name="expectedRevision"/>. Zero
+    /// means nothing is stored yet.
+    /// </summary>
+    PwaSaveResult TrySave(PwaStoredSettings document, long expectedRevision);
+
+    /// <summary>Clears every stored field. The revision still moves forward.</summary>
+    void Reset();
+}
+
+internal sealed class PwaSettingsStore : IPwaSettingsStore
+{
+    internal const string Key = "BaryoDevPwa:Settings";
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    private readonly IKeyValueService _keyValues;
+    private readonly ICoreScopeProvider _scopeProvider;
+    private readonly IRuntimeState _runtimeState;
+    private readonly DistributedCache _distributedCache;
+    private readonly PwaOptionsChangeTokenSource _changeToken;
+    private readonly ILogger<PwaSettingsStore> _logger;
+
+    public PwaSettingsStore(
+        IKeyValueService keyValues,
+        ICoreScopeProvider scopeProvider,
+        IRuntimeState runtimeState,
+        DistributedCache distributedCache,
+        PwaOptionsChangeTokenSource changeToken,
+        ILogger<PwaSettingsStore> logger)
+    {
+        _keyValues = keyValues;
+        _scopeProvider = scopeProvider;
+        _runtimeState = runtimeState;
+        _distributedCache = distributedCache;
+        _changeToken = changeToken;
+        _logger = logger;
+    }
+
+    public PwaStoredSettings Read(out bool read)
+    {
+        read = false;
+        if (_runtimeState.Level < RuntimeLevel.Run) return new PwaStoredSettings();
+
+        try
+        {
+            var document = Parse(_keyValues.GetValue(Key));
+            read = true;
+            return document;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "PWA stored settings could not be read.");
+            return new PwaStoredSettings();
+        }
+    }
+
+    // Two first saves write the identical string here, so the race is harmless. Every real change
+    // then goes through the same compare as any other save.
+    private string RowOrSeed()
+    {
+        var raw = _keyValues.GetValue(Key);
+        if (raw is not null) return raw;
+
+        var seed = JsonSerializer.Serialize(new PwaStoredSettings(), Json);
+        _keyValues.SetValue(Key, seed);
+        return seed;
+    }
+
+    public PwaSaveResult TrySave(PwaStoredSettings document, long expectedRevision)
+    {
+        PwaSaveResult result;
+        using (var scope = _scopeProvider.CreateCoreScope(autoComplete: true))
+        {
+            var raw = RowOrSeed();
+            var current = Parse(raw);
+            if (current.Revision != expectedRevision) return new PwaSaveResult(true, current.Revision);
+
+            var next = new PwaStoredSettings
+            {
+                Revision = current.Revision + 1,
+                Manifest = document.Manifest ?? new PwaStoredManifest(),
+            };
+
+            if (!_keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json)))
+            {
+                return new PwaSaveResult(true, current.Revision);
+            }
+
+            result = new PwaSaveResult(false, next.Revision);
+        }
+
+        Announce();
+        return result;
+    }
+
+    public void Reset()
+    {
+        var done = false;
+        using (var scope = _scopeProvider.CreateCoreScope(autoComplete: true))
+        {
+            for (var attempt = 0; attempt < ResetAttempts && !done; attempt++)
+            {
+                var raw = RowOrSeed();
+                var next = new PwaStoredSettings { Revision = Parse(raw).Revision + 1 };
+                done = _keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json));
+            }
+        }
+
+        if (!done) throw new InvalidOperationException("PWA stored settings could not be reset: the row kept changing.");
+
+        Announce();
+    }
+
+    private const int ResetAttempts = 5;
+
+    private PwaStoredSettings Parse(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return new PwaStoredSettings();
+
+        try
+        {
+            var document = JsonSerializer.Deserialize<PwaStoredSettings>(raw, Json);
+            if (document is null) return new PwaStoredSettings();
+            if (document.Revision < 0 || document.Revision == long.MaxValue)
+            {
+                _logger.LogWarning("PWA stored settings have an unusable revision and were ignored.");
+                return new PwaStoredSettings();
+            }
+
+            document.Manifest ??= new PwaStoredManifest();
+            return document;
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogWarning(ex, "PWA stored settings are not valid JSON and were ignored.");
+            return new PwaStoredSettings();
+        }
+    }
+
+    // Local first so this server is correct even if the messenger delivers late or not at all,
+    // then the distributed cache tells every other server.
+    private void Announce()
+    {
+        _changeToken.Fire();
+        try
+        {
+            _distributedCache.RefreshAll(PwaSettingsCacheRefresher.UniqueId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "PWA settings were saved but other servers could not be told.");
+        }
+    }
+}
+
+/// <summary>
+/// Layers stored manifest fields over what appsettings bound. Only non-blank fields apply.
+/// </summary>
+internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
+{
+    internal const int MaxFieldLength = 2000;
+
+    private static readonly System.Text.RegularExpressions.Regex HexColour =
+        new("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private readonly IPwaSettingsStore _store;
+    private readonly PwaOptionsChangeTokenSource _changeToken;
+    private int _retryPending;
+    private Timer? _retryTimer;
+
+    public PwaSettingsOverlay(IPwaSettingsStore store, PwaOptionsChangeTokenSource changeToken)
+    {
+        _store = store;
+        _changeToken = changeToken;
+    }
+
+    /// <summary>How long after a skipped or failed read the options are rebuilt to try again.</summary>
+    internal TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(30);
+
+    public void PostConfigure(string? name, PwaOptions options)
+    {
+        var stored = _store.Read(out var read);
+        if (!read)
+        {
+            ScheduleRetry();
+            return;
+        }
+
+        Apply(options.Manifest, stored.Manifest);
+    }
+
+    private void ScheduleRetry()
+    {
+        if (Interlocked.CompareExchange(ref _retryPending, 1, 0) != 0) return;
+
+        _retryTimer = new Timer(_ =>
+        {
+            Interlocked.Exchange(ref _retryTimer, null)?.Dispose();
+            Volatile.Write(ref _retryPending, 0);
+            _changeToken.Fire();
+        }, null, RetryDelay, Timeout.InfiniteTimeSpan);
+    }
+
+    internal static bool IsSane(PwaManifestField field, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxFieldLength) return false;
+
+        return field switch
+        {
+            PwaManifestField.StartUrl => value[0] == '/'
+                && !value.StartsWith("//", StringComparison.Ordinal)
+                && !value.Contains('\\')
+                && !PwaAssetGenerator.HasForeignScheme(value),
+            PwaManifestField.Display => PwaInstallService.KnownDisplayModes.Contains(value),
+            PwaManifestField.ThemeColor or PwaManifestField.BackgroundColor => HexColour.IsMatch(value),
+            _ => true,
+        };
+    }
+
+    internal static void Apply(PwaManifestOptions target, PwaStoredManifest stored)
+    {
+        if (IsSane(PwaManifestField.Name, stored.Name)) target.Name = stored.Name!;
+        if (IsSane(PwaManifestField.ShortName, stored.ShortName)) target.ShortName = stored.ShortName!;
+        if (IsSane(PwaManifestField.Description, stored.Description)) target.Description = stored.Description!;
+        if (IsSane(PwaManifestField.ThemeColor, stored.ThemeColor)) target.ThemeColor = stored.ThemeColor!;
+        if (IsSane(PwaManifestField.BackgroundColor, stored.BackgroundColor)) target.BackgroundColor = stored.BackgroundColor!;
+        if (IsSane(PwaManifestField.Display, stored.Display)) target.Display = stored.Display!;
+        if (IsSane(PwaManifestField.StartUrl, stored.StartUrl)) target.StartUrl = stored.StartUrl!;
+    }
+}
+
+internal enum PwaManifestField { Name, ShortName, Description, ThemeColor, BackgroundColor, Display, StartUrl }
+
+/// <summary>Makes <c>IOptionsMonitor&lt;PwaOptions&gt;</c> rebuild when fired.</summary>
+internal sealed class PwaOptionsChangeTokenSource : IOptionsChangeTokenSource<PwaOptions>
+{
+    private CancellationTokenSource _source = new();
+
+    public string? Name => Options.DefaultName;
+
+    public IChangeToken GetChangeToken() => new CancellationChangeToken(Volatile.Read(ref _source).Token);
+
+    public void Fire() => Interlocked.Exchange(ref _source, new CancellationTokenSource()).Cancel();
+}
+
+internal sealed class PwaSettingsCacheRefresherNotification(object messageObject, MessageType messageType)
+    : CacheRefresherNotification(messageObject, messageType);
+
+/// <summary>
+/// Carries "the stored settings changed" to every server in a load-balanced site. Umbraco runs
+/// <see cref="RefreshAll"/> on each one.
+/// </summary>
+internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettingsCacheRefresherNotification>
+{
+    internal static readonly Guid UniqueId = new("7e3c9a52-4b1d-4f6e-9a0c-5d2b8e61f3a7");
+
+    private readonly PwaOptionsChangeTokenSource _changeToken;
+
+    public PwaSettingsCacheRefresher(
+        AppCaches appCaches,
+        IEventAggregator eventAggregator,
+        ICacheRefresherNotificationFactory factory,
+        PwaOptionsChangeTokenSource changeToken)
+        : base(appCaches, eventAggregator, factory) => _changeToken = changeToken;
+
+    public override Guid RefresherUniqueId => UniqueId;
+
+    public override string Name => "BaryoDev PWA settings";
+
+    public override void RefreshAll()
+    {
+        _changeToken.Fire();
+        base.RefreshAll();
+    }
+}
+
+/// <summary>
+/// Options built before the database was ready carry no stored values. Firing once at startup
+/// makes the next read apply them.
+/// </summary>
+internal sealed class PwaSettingsStartupHandler(PwaOptionsChangeTokenSource changeToken)
+    : INotificationHandler<UmbracoApplicationStartingNotification>
+{
+    public void Handle(UmbracoApplicationStartingNotification notification) => changeToken.Fire();
+}

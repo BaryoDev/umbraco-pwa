@@ -2,6 +2,7 @@ using BaryoDev.Umbraco.Pwa.Migrations;
 using BaryoDev.Umbraco.Pwa.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Composing;
 using Umbraco.Cms.Core.DependencyInjection;
@@ -25,6 +26,13 @@ public class PwaComposer : IComposer
     {
         builder.Services.AddOptions<PwaOptions>()
             .Bind(builder.Config.GetSection(PwaOptions.SectionName));
+
+        builder.Services.AddSingleton<PwaOptionsChangeTokenSource>();
+        builder.Services.AddSingleton<IOptionsChangeTokenSource<PwaOptions>>(
+            sp => sp.GetRequiredService<PwaOptionsChangeTokenSource>());
+        builder.Services.AddSingleton<IPwaSettingsStore, PwaSettingsStore>();
+        builder.Services.AddSingleton<IPostConfigureOptions<PwaOptions>, PwaSettingsOverlay>();
+        builder.CacheRefreshers().Add<PwaSettingsCacheRefresher>();
 
         builder.Services.AddSingleton<IPwaInstallService, PwaInstallService>();
         builder.Services.AddRecurringBackgroundJob<PwaInstallRetentionJob>();
@@ -50,6 +58,7 @@ public class PwaComposer : IComposer
         builder.Services.AddSingleton<Controllers.PwaReportRateLimitFilter>();
 
         builder.AddNotificationAsyncHandler<UmbracoApplicationStartingNotification, PwaMigrationHandler>();
+        builder.AddNotificationHandler<UmbracoApplicationStartingNotification, PwaSettingsStartupHandler>();
         builder.AddNotificationAsyncHandler<UmbracoApplicationStartedNotification, PwaOneShotCheckHandler>();
     }
 }
