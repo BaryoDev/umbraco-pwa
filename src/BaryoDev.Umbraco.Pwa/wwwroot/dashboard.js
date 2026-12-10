@@ -37,6 +37,7 @@ class BaryoDevPwaDashboard extends Base {
   #pageError = "";
   #pageRequest = 0;
   #auth = null;
+  #manifest = null;
 
   connectedCallback() {
     super.connectedCallback?.();
@@ -131,12 +132,20 @@ class BaryoDevPwaDashboard extends Base {
     if (target) target.focus();
   }
 
-  async #get(url) {
+  async #send(method, url, body) {
     const token = await this.#token();
-    const res = await fetch(url, {
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    return fetch(url, {
+      method,
       credentials: "same-origin",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
+  }
+
+  async #get(url) {
+    const res = await this.#send("GET", url);
 
     if (res.status === 401 || res.status === 403) {
       throw new Error("You do not have access to the Settings section.");
@@ -278,6 +287,15 @@ class BaryoDevPwaDashboard extends Base {
       </uui-box>
     `;
 
+    const host = this.querySelector(".pwa-manifest-host");
+    if (host) {
+      // One element for the life of the dashboard, so what an editor typed survives a re-render.
+      this.#manifest ??= Object.assign(document.createElement("baryodev-pwa-manifest"), {
+        request: (method, url, body) => this.#send(method, url, body),
+      });
+      host.appendChild(this.#manifest);
+    }
+
     this.#fillShells();
     this.#fillFunnel();
     this.#fillOffline();
@@ -345,6 +363,8 @@ class BaryoDevPwaDashboard extends Base {
       <div class="pwa-retention"></div>
 
       ${this.#readinessPanel()}
+
+      <div class="pwa-manifest-host"></div>
 
       ${this.#chart()}
 
@@ -759,6 +779,381 @@ class BaryoDevPwaDashboard extends Base {
   }
 }
 
+// The manifest section. It takes its request function from the dashboard, so the bearer token and
+// the 401 handling exist once. Typed values are properties set after render and read back as
+// properties, never markup; every server string reaches innerHTML through escapeHtml.
+const MANIFEST_FIELDS = [
+  ["name", "Name", "input"],
+  ["shortName", "Short name", "input"],
+  ["startUrl", "Start URL", "input"],
+  ["description", "Description", "textarea"],
+  ["display", "Display", "select"],
+  ["orientation", "Orientation", "select"],
+  ["themeColor", "Theme colour", "color"],
+  ["backgroundColor", "Background colour", "color"],
+];
+const DISPLAYS = ["standalone", "minimal-ui", "fullscreen", "browser"];
+const ORIENTATIONS = [
+  "any", "natural", "landscape", "portrait",
+  "portrait-primary", "portrait-secondary", "landscape-primary", "landscape-secondary",
+];
+
+const asObject = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+const asText = (v) => (typeof v === "string" ? v : "");
+
+class BaryoDevPwaManifest extends HTMLElement {
+  request = null;
+  #started = false;
+  #state = "loading"; // loading | ready | error
+  #error = "";
+  #revision = 0;
+  #config = {};
+  #draft = {};
+  #fieldErrors = {};
+  #summary = [];
+  #failure = "";
+  #notice = "";
+  #warnings = [];
+  #busy = false;
+  #confirming = false;
+  #top = null;
+  #status = null;
+  #rest = null;
+
+  connectedCallback() {
+    if (this.#started) return;
+    this.#started = true;
+    this.#render();
+    this.#load();
+  }
+
+  async #fetch(method, body) {
+    try {
+      return await this.request(method, `${API}/settings`, body);
+    } catch {
+      return null;
+    }
+  }
+
+  // Throws a message fit to show. Used for the first load and for the reload after a save.
+  async #read() {
+    const res = await this.#fetch("GET");
+    if (!res) throw new Error("Could not reach the server.");
+    if (res.status === 401 || res.status === 403) {
+      throw new Error("You do not have access to the Settings section.");
+    }
+    if (!res.ok) throw new Error(`Request failed (${res.status}).`);
+
+    const view = await res.json().catch(() => null);
+    if (!view || typeof view !== "object" || Array.isArray(view)) {
+      throw new Error("The server sent a response that could not be read.");
+    }
+    const stored = asObject(view.stored);
+    this.#revision = Number(view.revision) || 0;
+    this.#config = asObject(view.config);
+    this.#draft = {};
+    for (const [key] of MANIFEST_FIELDS) this.#draft[key] = asText(stored[key]);
+  }
+
+  async #load() {
+    this.#state = "loading";
+    this.#render();
+    try {
+      await this.#read();
+      this.#state = "ready";
+    } catch (err) {
+      this.#error = err.message;
+      this.#state = "error";
+    }
+    this.#render();
+  }
+
+  #control(key) {
+    return this.querySelector(`#pwa-m-${key}`);
+  }
+
+  #capture() {
+    for (const [key] of MANIFEST_FIELDS) {
+      const el = this.#control(key);
+      if (el) this.#draft[key] = asText(el.value);
+    }
+  }
+
+  // Runs one request with every button disabled, and puts the page back whatever happens.
+  async #run(work, restore) {
+    if (this.#busy) return;
+    this.#capture();
+    this.#busy = true;
+    this.#failure = "";
+    this.#notice = "";
+    this.#summary = [];
+    this.#fieldErrors = {};
+    this.#warnings = [];
+    this.#confirming = false;
+    this.#render();
+    try {
+      await work();
+    } finally {
+      this.#busy = false;
+      this.#render();
+      (this.querySelector(".pwa-m-alert") ?? this.querySelector(restore))?.focus();
+    }
+  }
+
+  // The reload after a save, a reset or a conflict. A failure here must not look like a failed save.
+  async #reload(prefix) {
+    try {
+      await this.#read();
+    } catch (err) {
+      this.#failure = `${prefix} but the form could not be refreshed: ${err.message}`;
+    }
+  }
+
+  #fail(res, what) {
+    if (!res) return `Could not reach the server, so ${what} did not happen. Nothing you typed was lost.`;
+    if (res.status === 401 || res.status === 403) {
+      return "You do not have access to the Settings section. Nothing you typed was lost.";
+    }
+    return `Could not ${what} (${res.status}). Nothing you typed was lost.`;
+  }
+
+  #save() {
+    return this.#run(async () => {
+      const manifest = {};
+      for (const [key] of MANIFEST_FIELDS) {
+        const v = this.#draft[key];
+        manifest[key] = v.trim() ? v : null;
+      }
+
+      const res = await this.#fetch("PUT", { revision: this.#revision, manifest });
+      if (res && res.status === 200) {
+        const body = asObject(await res.json().catch(() => null));
+        this.#warnings = Array.isArray(body.warnings) ? body.warnings.map(String) : [];
+        this.#notice = "Saved.";
+        await this.#reload("Saved,");
+      } else if (res && res.status === 400) {
+        const body = asObject(await res.json().catch(() => null));
+        const errors = Array.isArray(body.errors) ? body.errors : [];
+        let count = 0;
+        for (const e of errors) {
+          const field = asText(asObject(e).field);
+          const message = asText(asObject(e).message);
+          if (!message.trim()) continue;
+          count++;
+          if (MANIFEST_FIELDS.some(([key]) => key === field)) this.#fieldErrors[field] = message;
+          else this.#summary.push(message);
+        }
+        this.#failure = count
+          ? `Not saved. ${count === 1 ? "One field needs" : `${count} fields need`} correcting.`
+          : asText(body.detail) || asText(body.title) || "Not saved (400)";
+      } else if (res && res.status === 409) {
+        await this.#reload("Someone else saved first,");
+        this.#failure ||=
+          "Someone else saved first, so nothing was saved. The stored values are shown again. Review them, then make your change again.";
+      } else if (res && res.status === 503) {
+        const body = asObject(await res.json().catch(() => null));
+        this.#failure = asText(body.detail) || asText(body.title) || this.#fail(res, "save");
+      } else {
+        this.#failure = this.#fail(res, "save");
+      }
+    }, "#pwa-m-save");
+  }
+
+  #reset() {
+    return this.#run(async () => {
+      const res = await this.#fetch("DELETE");
+      if (res && res.ok) {
+        this.#notice = "Reset. The manifest uses appsettings again.";
+        await this.#reload("Reset,");
+      } else {
+        this.#failure = this.#fail(res, "reset");
+      }
+    }, "#pwa-m-reset");
+  }
+
+  #ask(confirming) {
+    if (this.#busy) return;
+    this.#capture();
+    this.#confirming = confirming;
+    this.#render();
+    this.querySelector(confirming ? "#pwa-m-reset-yes" : "#pwa-m-reset")?.focus();
+  }
+
+  // The tag, the "use appsettings" control and the swatch follow what is in the field now.
+  #mark(key) {
+    const el = this.#control(key);
+    const box = this.querySelector(`[data-field="${key}"]`);
+    if (!el || !box) return;
+    const value = asText(el.value);
+    const edited = value.trim() !== "";
+    this.#draft[key] = value;
+    box.querySelector(".pwa-m-tag").textContent = edited ? "edited" : "from appsettings";
+    box.querySelector(".pwa-m-tag").setAttribute("color", edited ? "warning" : "default");
+    box.querySelector(".pwa-m-use").style.display = edited ? "" : "none";
+    const swatch = box.querySelector(".pwa-m-swatch");
+    if (swatch) {
+      const shown = edited ? value.trim() : asText(this.#config[key]);
+      swatch.style.background = shown && CSS.supports("color", shown) ? shown : "transparent";
+    }
+  }
+
+  #field([key, label, kind]) {
+    const config = asText(this.#config[key]);
+    const error = this.#fieldErrors[key];
+    const id = `pwa-m-${key}`;
+    const placeholder = escapeHtml(config);
+    let control;
+    if (kind === "textarea") {
+      control = `<uui-textarea id="${id}" label="${label}" placeholder="${placeholder}"></uui-textarea>`;
+    } else if (kind === "select") {
+      control = `<uui-select id="${id}" label="${label}"></uui-select>`;
+    } else {
+      control = `<uui-input id="${id}" label="${label}" placeholder="${placeholder}"></uui-input>`;
+    }
+    const swatch = kind === "color" ? `<span class="pwa-m-swatch" aria-hidden="true"></span>` : "";
+    return `
+      <div class="pwa-m-field" data-field="${key}">
+        <div class="pwa-m-head">
+          <label for="${id}">${label}</label>
+          <uui-tag class="pwa-m-tag" look="secondary"></uui-tag>
+          <uui-button class="pwa-m-use" look="secondary" compact label="Use appsettings for ${label}"
+            ${this.#busy ? "disabled" : ""}>Use appsettings</uui-button>
+        </div>
+        <div class="pwa-m-control">${control}${swatch}</div>
+        ${error ? `<div class="pwa-m-error" id="${id}-error">${escapeHtml(error)}</div>` : ""}
+      </div>`;
+  }
+
+  // aria-describedby cannot cross a shadow root, so a reachable inner control gets the message as
+  // its description; otherwise the host carries the reference to the visible message.
+  async #announce(el, key) {
+    const message = this.#fieldErrors[key];
+    if (!message) return;
+    try {
+      await el.updateComplete;
+    } catch {
+      // fall through to whatever is reachable
+    }
+    const inner = el.shadowRoot?.querySelector("input, textarea, select");
+    if (inner) {
+      inner.setAttribute("aria-invalid", "true");
+      inner.setAttribute("aria-description", message);
+    } else {
+      el.setAttribute("aria-invalid", "true");
+      el.setAttribute("aria-describedby", `pwa-m-${key}-error`);
+    }
+  }
+
+  #fillControls() {
+    for (const field of MANIFEST_FIELDS) {
+      const [key, , kind] = field;
+      const el = this.#control(key);
+      if (!el) continue;
+      if (kind === "select") {
+        const values = key === "display" ? DISPLAYS : ORIENTATIONS;
+        const config = asText(this.#config[key]);
+        el.options = [
+          { name: config ? `Use appsettings (${config})` : "Use appsettings", value: "", selected: !this.#draft[key] },
+          ...values.map((v) => ({ name: v, value: v, selected: this.#draft[key] === v })),
+        ];
+      }
+      el.value = this.#draft[key] ?? "";
+      el.disabled = this.#busy;
+      this.#announce(el, key);
+      for (const type of ["input", "change"]) el.addEventListener(type, () => this.#mark(key));
+      this.#mark(key);
+
+      this.querySelector(`[data-field="${key}"] .pwa-m-use`).addEventListener("click", () => {
+        if (this.#busy) return;
+        el.value = "";
+        this.#mark(key);
+      });
+    }
+  }
+
+  // The frame is built once so the status node survives every render and its text changes are announced.
+  #frame() {
+    if (this.#top) return;
+    const style = `<style>
+      .pwa-m-section { margin-top: var(--uui-size-space-2, 6px); }
+      .pwa-m-fields { display: grid; gap: var(--uui-size-space-4, 12px); max-width: 640px; }
+      .pwa-m-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+      .pwa-m-head label { font-weight: 700; }
+      .pwa-m-control { display: flex; align-items: center; gap: 8px; }
+      .pwa-m-control > uui-input, .pwa-m-control > uui-textarea, .pwa-m-control > uui-select { flex: 1; }
+      .pwa-m-swatch { width: 24px; height: 24px; flex: none; border-radius: 3px;
+        border: 1px solid var(--uui-color-border, #d8d7d9); }
+      .pwa-m-error { color: var(--uui-color-danger, #d42054); font-size: 13px; margin-top: 4px; }
+      .pwa-m-alert { color: var(--uui-color-danger, #d42054); margin-bottom: 12px; }
+      .pwa-m-warnings { margin: 8px 0 12px; padding-left: 18px; }
+      .pwa-m-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        margin-top: var(--uui-size-space-5, 16px); }
+    </style>`;
+    this.innerHTML = `${style}<div class="pwa-m-section"><uui-box headline="Manifest">
+      <div class="pwa-m-top"></div><div role="status"></div><div class="pwa-m-rest"></div>
+    </uui-box></div>`;
+    this.#top = this.querySelector(".pwa-m-top");
+    this.#status = this.querySelector("[role=status]");
+    this.#rest = this.querySelector(".pwa-m-rest");
+  }
+
+  #render() {
+    this.#frame();
+    let top = "";
+    let rest = "";
+    if (this.#state === "loading") {
+      top = `<uui-loader-bar></uui-loader-bar>`;
+    } else if (this.#state === "error") {
+      top = `<p class="pwa-m-error">${escapeHtml(this.#error)}</p>
+        <uui-button id="pwa-m-retry" look="secondary" label="Try again">Try again</uui-button>`;
+    } else {
+      const alert = this.#failure || this.#summary.length
+        ? `<div class="pwa-m-alert" role="alert" tabindex="-1">${escapeHtml(this.#failure)}${
+            this.#summary.length
+              ? `<ul>${this.#summary.map((m) => `<li>${escapeHtml(m)}</li>`).join("")}</ul>`
+              : ""
+          }</div>`
+        : "";
+      const warnings = this.#warnings.length
+        ? `<ul class="pwa-m-warnings" aria-label="Warnings">${this.#warnings
+            .map((w) => `<li>${escapeHtml(w)}</li>`)
+            .join("")}</ul>`
+        : "";
+      const disabled = this.#busy ? "disabled" : "";
+      const reset = this.#confirming
+        ? `<span class="pwa-m-confirm" role="group" aria-label="Confirm reset">
+            Clear every saved field and use appsettings again?
+            <uui-button id="pwa-m-reset-yes" look="primary" color="danger" label="Yes, reset all" ${disabled}>Yes, reset all</uui-button>
+            <uui-button id="pwa-m-reset-no" look="secondary" label="Cancel" ${disabled}>Cancel</uui-button>
+          </span>`
+        : `<uui-button id="pwa-m-reset" look="secondary" label="Reset all to appsettings" ${disabled}>Reset all to appsettings</uui-button>`;
+      top = `
+        <p class="pwa-m-hint">Fields you fill in here replace the appsettings value. Fields left blank keep using appsettings.</p>
+        ${alert}`;
+      rest = `
+        ${warnings}
+        <div class="pwa-m-fields">${MANIFEST_FIELDS.map((f) => this.#field(f)).join("")}</div>
+        <div class="pwa-m-actions">
+          <uui-button id="pwa-m-save" look="primary" color="positive" label="Save manifest" ${disabled}>Save</uui-button>
+          ${reset}
+        </div>`;
+    }
+
+    this.#top.innerHTML = top;
+    this.#rest.innerHTML = rest;
+    this.#status.textContent = this.#state === "ready" ? this.#notice : "";
+
+    this.querySelector("#pwa-m-retry")?.addEventListener("click", () => this.#load());
+    if (this.#state !== "ready") return;
+
+    this.#fillControls();
+    this.querySelector("#pwa-m-save").addEventListener("click", () => this.#save());
+    this.querySelector("#pwa-m-reset")?.addEventListener("click", () => this.#ask(true));
+    this.querySelector("#pwa-m-reset-no")?.addEventListener("click", () => this.#ask(false));
+    this.querySelector("#pwa-m-reset-yes")?.addEventListener("click", () => this.#reset());
+  }
+}
+
 function stat(label, value, sub) {
   return `
     <div class="pwa-stat">
@@ -801,5 +1196,6 @@ function escapeHtml(value) {
   );
 }
 
+customElements.define("baryodev-pwa-manifest", BaryoDevPwaManifest);
 customElements.define("baryodev-pwa-dashboard", BaryoDevPwaDashboard);
 export default BaryoDevPwaDashboard;

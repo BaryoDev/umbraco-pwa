@@ -223,6 +223,22 @@ The dashboard runs a preflight and names the failing condition:
 This check exists because it caught a real failure while this package's own demo was being
 deployed.
 
+## Editing the manifest from the backoffice
+
+The PWA dashboard in the Settings section has a **Manifest** box. It edits the name, short name,
+start URL, description, display mode, orientation, theme colour and background colour, with no
+deploy.
+
+- **appsettings stays the fallback.** A field you leave blank uses the appsettings value, which is
+  shown as the placeholder. Each field is tagged "from appsettings" or "edited", and "Use
+  appsettings" clears just that field. "Reset all to appsettings" clears every saved field.
+- **Who can use it:** anyone with access to the Settings section.
+- **A save that would stop the site being installable is refused.** The error is shown beside the
+  field and nothing is saved. Warnings that do not block are listed after a successful save.
+- **Load-balanced sites:** the values are stored in the database, so a save reaches every server.
+  If two editors save at once, the second is told someone else saved first and sees the stored
+  values again instead of overwriting them.
+
 ## What it records
 
 One row per browser, keyed by an id the browser generates for itself:
