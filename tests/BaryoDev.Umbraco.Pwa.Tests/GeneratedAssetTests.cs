@@ -394,6 +394,183 @@ public class GeneratedAssetTests
         doc.RootElement.TryGetProperty("shortcuts", out _).ShouldBeFalse();
     }
 
+    private static JsonElement ShareTargetOf(string manifest, out JsonDocument doc)
+    {
+        doc = JsonDocument.Parse(manifest);
+        return doc.RootElement.GetProperty("share_target");
+    }
+
+    private static bool HasShareTarget(string manifest)
+    {
+        using var doc = JsonDocument.Parse(manifest);
+        return doc.RootElement.TryGetProperty("share_target", out _);
+    }
+
+    [Fact]
+    public void The_manifest_is_unchanged_when_no_share_target_is_set()
+    {
+        const string expected = """
+            {
+              "name": "App",
+              "short_name": "App",
+              "start_url": "/",
+              "display": "standalone",
+              "theme_color": "#ffffff",
+              "background_color": "#ffffff",
+              "icons": []
+            }
+            """;
+
+        Generator().Manifest().Replace("\r\n", "\n").ShouldBe(expected.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public void The_share_target_is_unset_by_default()
+    {
+        new PwaOptions().Manifest.ShareTarget.ShouldBeNull();
+        new PwaShareTarget().Method.ShouldBe("GET");
+    }
+
+    [Fact]
+    public void A_get_share_target_carries_the_action_method_and_only_the_set_params()
+    {
+        var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = "/share",
+            Params = new PwaShareTargetParams { Title = "title", Url = "link", Text = " " },
+        }).Manifest();
+
+        var target = ShareTargetOf(manifest, out var doc);
+        using (doc)
+        {
+            target.GetProperty("action").GetString().ShouldBe("/share");
+            target.GetProperty("method").GetString().ShouldBe("GET");
+            target.TryGetProperty("enctype", out _).ShouldBeFalse();
+            var p = target.GetProperty("params");
+            p.GetProperty("title").GetString().ShouldBe("title");
+            p.GetProperty("url").GetString().ShouldBe("link");
+            p.TryGetProperty("text", out _).ShouldBeFalse();
+            p.TryGetProperty("files", out _).ShouldBeFalse();
+        }
+    }
+
+    [Fact]
+    public void A_post_share_target_with_files_is_multipart()
+    {
+        var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = "/share",
+            Method = "post",
+            Params = new PwaShareTargetParams { Title = "title" },
+            Files =
+            [
+                new PwaShareTargetFile { Name = "media", Accept = ["image/*", ".pdf", " "] },
+                new PwaShareTargetFile { Name = "", Accept = ["image/*"] },
+                new PwaShareTargetFile { Name = "empty", Accept = [] },
+            ],
+        }).Manifest();
+
+        var target = ShareTargetOf(manifest, out var doc);
+        using (doc)
+        {
+            target.GetProperty("method").GetString().ShouldBe("POST");
+            target.GetProperty("enctype").GetString().ShouldBe("multipart/form-data");
+            var files = target.GetProperty("params").GetProperty("files");
+            files.GetArrayLength().ShouldBe(1);
+            files[0].GetProperty("name").GetString().ShouldBe("media");
+            files[0].GetProperty("accept").EnumerateArray().Select(a => a.GetString())
+                .ShouldBe(["image/*", ".pdf"]);
+        }
+    }
+
+    [Fact]
+    public void A_post_share_target_without_files_is_urlencoded()
+    {
+        var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = "/share",
+            Method = "POST",
+            Params = new PwaShareTargetParams { Text = "text" },
+        }).Manifest();
+
+        var target = ShareTargetOf(manifest, out var doc);
+        using (doc)
+        {
+            target.GetProperty("enctype").GetString().ShouldBe("application/x-www-form-urlencoded");
+        }
+    }
+
+    [Fact]
+    public void Files_are_left_out_of_a_get_share_target()
+    {
+        var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = "/share",
+            Params = new PwaShareTargetParams { Title = "title" },
+            Files = [new PwaShareTargetFile { Name = "media", Accept = ["image/*"] }],
+        }).Manifest();
+
+        var target = ShareTargetOf(manifest, out var doc);
+        using (doc)
+        {
+            target.GetProperty("method").GetString().ShouldBe("GET");
+            target.GetProperty("params").TryGetProperty("files", out _).ShouldBeFalse();
+            target.TryGetProperty("enctype", out _).ShouldBeFalse();
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("share")]
+    [InlineData("//other.example/share")]
+    [InlineData("https://other.example/share")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("/\\other.example")]
+    [InlineData("/sha re")]
+    public void A_share_target_with_an_invalid_action_is_left_out(string? action)
+    {
+        var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = action,
+            Params = new PwaShareTargetParams { Title = "title" },
+        }).Manifest();
+
+        HasShareTarget(manifest).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void A_share_target_with_an_unknown_method_is_left_out()
+    {
+        var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = "/share",
+            Method = "PUT",
+            Params = new PwaShareTargetParams { Title = "title" },
+        }).Manifest();
+
+        HasShareTarget(manifest).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("", "/share", "/share")]
+    [InlineData("/umbraco-pwa", "/share", "/umbraco-pwa/share")]
+    [InlineData("/deep/prefix/", "/share?x=1", "/deep/prefix/share?x=1")]
+    public void The_share_target_action_is_written_under_the_path_base(string pathBase, string action, string expected)
+    {
+        var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = action,
+            Params = new PwaShareTargetParams { Url = "link" },
+        }).Manifest(pathBase);
+
+        var target = ShareTargetOf(manifest, out var doc);
+        using (doc)
+        {
+            target.GetProperty("action").GetString().ShouldBe(expected);
+        }
+    }
+
     [Fact]
     public async Task The_client_posts_to_the_route_the_package_actually_serves()
     {

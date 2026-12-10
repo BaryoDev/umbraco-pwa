@@ -94,6 +94,44 @@ use the folder of the start url.
 }
 ```
 
+`Manifest:ShareTarget` is optional and unset by default. It adds the installed app to the share
+sheet on Android and desktop Chromium. iOS does not support share targets. The package has no
+receiving endpoint: `Action` is a page or controller on your site, so you can point it at any
+content URL. It must be a path on this site (one leading `/`, no scheme, no `//`) and is written
+under the path base. An invalid `Action` or `Method` leaves the whole share target out of the
+manifest. `Params` are the names the browser fills in (`Title`, `Text`, `Url`), and each is left out
+when empty. `Method` is `GET` (default) or `POST`. `Files` need `POST`, are ignored with `GET`, and
+make the manifest declare `multipart/form-data`; a `POST` without files uses
+`application/x-www-form-urlencoded`. The readiness check (advisory, never blocking) names an invalid
+or out-of-scope `Action`, files with `GET`, and a target that would share nothing.
+
+Sharing a link into a search or "save this" page, with `GET`. The site reads
+`/save?title=...&text=...&link=...` from the query string:
+
+```jsonc
+"Manifest": {
+  "ShareTarget": {
+    "Action": "/save",
+    "Params": { "Title": "title", "Text": "text", "Url": "link" }
+  }
+}
+```
+
+Sharing images with `POST`. The site reads the text fields and the files from the form body, for
+example `Request.Form["title"]` and `Request.Form.Files["media"]` in a controller action that
+accepts `POST /share`:
+
+```jsonc
+"Manifest": {
+  "ShareTarget": {
+    "Action": "/share",
+    "Method": "POST",
+    "Params": { "Title": "title", "Text": "text" },
+    "Files": [ { "Name": "media", "Accept": [ "image/*", ".pdf" ] } ]
+  }
+}
+```
+
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `TrackInstalls` | `true` | Off leaves the app behaviour and collects nothing |

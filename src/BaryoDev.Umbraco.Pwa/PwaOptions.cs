@@ -258,6 +258,14 @@ public class PwaManifestOptions
     public List<PwaShortcut> Shortcuts { get; set; } = new();
 
     /// <summary>
+    /// Registers the installed app in the share sheet. Unset by default, so no <c>share_target</c>
+    /// is written. The package has no receiving endpoint: <see cref="PwaShareTarget.Action"/> is a
+    /// page or controller on the site that reads the shared values. Works on Android and desktop
+    /// Chromium, and iOS does not support share targets.
+    /// </summary>
+    public PwaShareTarget? ShareTarget { get; set; }
+
+    /// <summary>
     /// Controls whether launching the app opens a new window or focuses an existing one.
     /// One of "auto", "focus-existing", "navigate-existing" or "navigate-new". An unrecognised
     /// value is ignored and the key is left out of the manifest.
@@ -318,6 +326,46 @@ public class PwaShortcut
 
     /// <summary>Android wants at least one 96x96 icon, otherwise it shows a generic one.</summary>
     public List<PwaIcon> Icons { get; set; } = new();
+}
+
+public class PwaShareTarget
+{
+    /// <summary>
+    /// A path on this site, such as <c>/share</c>: it starts with one slash and has no scheme and
+    /// no leading "//". Written under the path base. Anything else leaves the whole share target
+    /// out of the manifest and the readiness check names it.
+    /// </summary>
+    public string? Action { get; set; }
+
+    /// <summary>
+    /// "GET" or "POST". Files need POST, and the manifest then declares multipart/form-data. A POST
+    /// without files declares application/x-www-form-urlencoded.
+    /// </summary>
+    public string Method { get; set; } = "GET";
+
+    /// <summary>The query or field names the browser fills in. Each is left out when empty.</summary>
+    public PwaShareTargetParams Params { get; set; } = new();
+
+    /// <summary>Files the app accepts. Only written to the manifest when Method is POST.</summary>
+    public List<PwaShareTargetFile> Files { get; set; } = new();
+}
+
+public class PwaShareTargetParams
+{
+    public string? Title { get; set; }
+
+    public string? Text { get; set; }
+
+    public string? Url { get; set; }
+}
+
+public class PwaShareTargetFile
+{
+    /// <summary>The form field the files arrive under. Required.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>MIME types or extensions, such as <c>image/*</c> or <c>.pdf</c>.</summary>
+    public List<string> Accept { get; set; } = new();
 }
 
 public class PwaServiceWorkerOptions
