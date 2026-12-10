@@ -81,7 +81,7 @@ public class ContentSyncFixture : UmbracoSiteFixture, IAsyncLifetime
         // The template service writes a view file under the host's content root. Leave none behind.
         var views = Path.Combine(Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "Views");
         var file = Path.Combine(views, TemplateAlias + ".cshtml");
-        if (File.Exists(file)) File.Delete(file);
+        if (System.IO.File.Exists(file)) System.IO.File.Delete(file);
         if (Directory.Exists(views) && !Directory.EnumerateFileSystemEntries(views).Any()) Directory.Delete(views);
 
         await base.DisposeAsync();
