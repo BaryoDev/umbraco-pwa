@@ -69,9 +69,139 @@ public class PwaSettingsOverlayTests
         {
             Revision = 3,
             Manifest = new PwaStoredManifest(),
-        })).PostConfigure(null, options);
+        }), new PwaOptionsChangeTokenSource()).PostConfigure(null, options);
 
         JsonSerializer.Serialize(options).ShouldBe(before);
+    }
+
+    public static TheoryData<string, string?> UnsaneFields => new()
+    {
+        { nameof(PwaStoredManifest.StartUrl), "https://evil.example/" },
+        { nameof(PwaStoredManifest.StartUrl), "//evil.example/" },
+        { nameof(PwaStoredManifest.StartUrl), "javascript:alert(1)" },
+        { nameof(PwaStoredManifest.StartUrl), "relative" },
+        { nameof(PwaStoredManifest.Display), "sideways" },
+        { nameof(PwaStoredManifest.ThemeColor), "red" },
+        { nameof(PwaStoredManifest.ThemeColor), "#12345" },
+        { nameof(PwaStoredManifest.BackgroundColor), "#gggggg" },
+        { nameof(PwaStoredManifest.Name), new string('x', 2001) },
+        { nameof(PwaStoredManifest.Description), new string('x', 2001) },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnsaneFields))]
+    public void An_unsane_stored_field_falls_back_while_a_sane_sibling_still_applies(string field, string? value)
+    {
+        var manifest = Configured();
+        var stored = new PwaStoredManifest { ShortName = "Sibling" };
+        typeof(PwaStoredManifest).GetProperty(field)!.SetValue(stored, value);
+
+        PwaSettingsOverlay.Apply(manifest, stored);
+
+        var expected = Configured();
+        expected.ShortName = "Sibling";
+        JsonSerializer.Serialize(manifest).ShouldBe(JsonSerializer.Serialize(expected));
+    }
+
+    [Theory]
+    [InlineData("/app")]
+    [InlineData("/app?x=1")]
+    public void A_path_on_this_site_is_a_sane_start_url(string value) =>
+        PwaSettingsOverlay.IsSane(PwaManifestField.StartUrl, value).ShouldBeTrue();
+
+    [Theory]
+    [InlineData("#abc")]
+    [InlineData("#A1b2C3")]
+    public void A_short_or_long_hex_colour_is_sane(string value) =>
+        PwaSettingsOverlay.IsSane(PwaManifestField.ThemeColor, value).ShouldBeTrue();
+
+    [Theory]
+    [InlineData("standalone")]
+    [InlineData("fullscreen")]
+    [InlineData("minimal-ui")]
+    [InlineData("browser")]
+    public void The_display_modes_the_package_knows_are_sane(string value) =>
+        PwaSettingsOverlay.IsSane(PwaManifestField.Display, value).ShouldBeTrue();
+
+    [Fact]
+    public void A_skipped_read_is_retried_and_the_stored_value_then_appears()
+    {
+        var store = new ScriptedStore { Available = false };
+        var source = new PwaOptionsChangeTokenSource();
+        var overlay = new PwaSettingsOverlay(store, source) { RetryDelay = TimeSpan.FromMilliseconds(20) };
+        var fired = new TaskCompletionSource();
+        source.GetChangeToken().RegisterChangeCallback(_ => fired.TrySetResult(), null);
+
+        var first = new PwaOptions();
+        overlay.PostConfigure(null, first);
+        first.Manifest.Name.ShouldNotBe("Stored");
+
+        fired.Task.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+        store.Available = true;
+        var second = new PwaOptions();
+        overlay.PostConfigure(null, second);
+
+        second.Manifest.Name.ShouldBe("Stored");
+        store.Reads.ShouldBe(2);
+    }
+
+    [Fact]
+    public void Only_one_retry_is_pending_however_many_reads_fail()
+    {
+        var store = new ScriptedStore { Available = false };
+        var source = new PwaOptionsChangeTokenSource();
+        var overlay = new PwaSettingsOverlay(store, source) { RetryDelay = TimeSpan.FromMilliseconds(100) };
+        var fires = 0;
+        source.GetChangeToken().RegisterChangeCallback(_ => Interlocked.Increment(ref fires), null);
+
+        for (var i = 0; i < 5; i++) overlay.PostConfigure(null, new PwaOptions());
+        Thread.Sleep(600);
+
+        fires.ShouldBe(1);
+    }
+
+    [Fact]
+    public void A_good_read_schedules_no_retry()
+    {
+        var store = new ScriptedStore { Available = true };
+        var source = new PwaOptionsChangeTokenSource();
+        var overlay = new PwaSettingsOverlay(store, source) { RetryDelay = TimeSpan.FromMilliseconds(20) };
+        var fires = 0;
+        source.GetChangeToken().RegisterChangeCallback(_ => Interlocked.Increment(ref fires), null);
+
+        overlay.PostConfigure(null, new PwaOptions());
+        Thread.Sleep(300);
+
+        fires.ShouldBe(0);
+    }
+
+    [Fact]
+    public void The_startup_handler_fires_the_change_token()
+    {
+        var source = new PwaOptionsChangeTokenSource();
+        var token = source.GetChangeToken();
+
+        new PwaSettingsStartupHandler(source).Handle(null!);
+
+        token.HasChanged.ShouldBeTrue();
+    }
+
+    private sealed class ScriptedStore : IPwaSettingsStore
+    {
+        public bool Available { get; set; }
+        public int Reads;
+
+        public PwaStoredSettings Read(out bool read)
+        {
+            Interlocked.Increment(ref Reads);
+            read = Available;
+            return Available
+                ? new PwaStoredSettings { Manifest = new PwaStoredManifest { Name = "Stored" } }
+                : new PwaStoredSettings();
+        }
+
+        public PwaSaveResult TrySave(PwaStoredSettings d, long expectedRevision) => throw new NotSupportedException();
+        public void Reset() => throw new NotSupportedException();
     }
 
     [Fact]
@@ -91,7 +221,12 @@ public class PwaSettingsOverlayTests
 
     private sealed class FixedStore(PwaStoredSettings document) : IPwaSettingsStore
     {
-        public PwaStoredSettings Read() => document;
+        public PwaStoredSettings Read(out bool read)
+        {
+            read = true;
+            return document;
+        }
+
         public PwaSaveResult TrySave(PwaStoredSettings d, long expectedRevision) => throw new NotSupportedException();
         public void Reset() => throw new NotSupportedException();
     }
@@ -173,6 +308,69 @@ public class PwaSettingsEndToEndTests : IDisposable
 
         _store.Read().Manifest.Name.ShouldBeNull();
         (await ManifestAsync()).GetProperty("name").GetString().ShouldBe("Fixture Site");
+    }
+
+    [Fact]
+    public void A_negative_revision_row_is_ignored()
+    {
+        var json = JsonSerializer.Serialize(new { revision = -5, manifest = new { name = "Bad" } });
+        _site.Resolve<IKeyValueService>().SetValue(PwaSettingsStore.Key, json);
+
+        var document = _store.Read();
+
+        document.Manifest.Name.ShouldBeNull();
+        document.Revision.ShouldBe(0);
+    }
+
+    [Fact]
+    public void A_revision_at_the_maximum_is_ignored_and_saving_over_it_does_not_throw()
+    {
+        var json = JsonSerializer.Serialize(new { revision = long.MaxValue, manifest = new { name = "Bad" } });
+        _site.Resolve<IKeyValueService>().SetValue(PwaSettingsStore.Key, json);
+
+        var result = _store.TrySave(Doc(m => m.Name = "Fresh"), 0);
+
+        result.Conflict.ShouldBeFalse();
+        _store.Read().Manifest.Name.ShouldBe("Fresh");
+    }
+
+    [Fact]
+    public void Two_first_saves_from_revision_zero_give_one_success_and_one_conflict()
+    {
+        _site.Resolve<IKeyValueService>().SetValue(PwaSettingsStore.Key, "");
+
+        var first = _store.TrySave(Doc(m => m.Name = "First"), 0);
+        var second = _store.TrySave(Doc(m => m.Name = "Second"), 0);
+
+        first.Conflict.ShouldBeFalse();
+        second.Conflict.ShouldBeTrue();
+        _store.Read().Manifest.Name.ShouldBe("First");
+    }
+
+    [Fact]
+    public void Reset_after_a_save_clears_the_fields_and_moves_the_revision()
+    {
+        var saved = _store.TrySave(Doc(m => { m.Name = "Stored"; m.Display = "fullscreen"; }), _store.Read().Revision);
+
+        _store.Reset();
+
+        var after = _store.Read();
+        after.Manifest.Name.ShouldBeNull();
+        after.Manifest.Display.ShouldBeNull();
+        after.Revision.ShouldBeGreaterThan(saved.Revision);
+    }
+
+    // The messenger path through DistributedCache.RefreshAll is not covered here: it cannot be
+    // observed from a test. This proves the local half, that a save reaches the live options.
+    [Fact]
+    public void A_save_makes_the_next_options_monitor_read_see_the_value()
+    {
+        var monitor = _site.Resolve<IOptionsMonitor<PwaOptions>>();
+        monitor.CurrentValue.Manifest.Name.ShouldBe("Fixture Site");
+
+        _store.TrySave(Doc(m => m.Name = "Saved"), _store.Read().Revision);
+
+        monitor.CurrentValue.Manifest.Name.ShouldBe("Saved");
     }
 
     [Fact]

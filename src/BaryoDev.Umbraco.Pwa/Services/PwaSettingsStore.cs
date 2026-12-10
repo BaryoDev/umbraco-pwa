@@ -36,8 +36,13 @@ internal readonly record struct PwaSaveResult(bool Conflict, long Revision);
 
 internal interface IPwaSettingsStore
 {
-    /// <summary>The stored document, or an empty one. Never throws.</summary>
-    PwaStoredSettings Read();
+    /// <summary>
+    /// The stored document, or an empty one. Never throws. <paramref name="read"/> is false when
+    /// the read was skipped or failed, so the empty document says nothing about what is stored.
+    /// </summary>
+    PwaStoredSettings Read(out bool read);
+
+    PwaStoredSettings Read() => Read(out _);
 
     /// <summary>
     /// Saves only when the stored revision is still <paramref name="expectedRevision"/>. Zero
@@ -78,13 +83,16 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
         _logger = logger;
     }
 
-    public PwaStoredSettings Read()
+    public PwaStoredSettings Read(out bool read)
     {
+        read = false;
         if (_runtimeState.Level < RuntimeLevel.Run) return new PwaStoredSettings();
 
         try
         {
-            return Parse(_keyValues.GetValue(Key));
+            var document = Parse(_keyValues.GetValue(Key));
+            read = true;
+            return document;
         }
         catch (Exception ex)
         {
@@ -93,12 +101,24 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
         }
     }
 
+    // Two first saves write the identical string here, so the race is harmless. Every real change
+    // then goes through the same compare as any other save.
+    private string RowOrSeed()
+    {
+        var raw = _keyValues.GetValue(Key);
+        if (raw is not null) return raw;
+
+        var seed = JsonSerializer.Serialize(new PwaStoredSettings(), Json);
+        _keyValues.SetValue(Key, seed);
+        return seed;
+    }
+
     public PwaSaveResult TrySave(PwaStoredSettings document, long expectedRevision)
     {
         PwaSaveResult result;
         using (var scope = _scopeProvider.CreateCoreScope(autoComplete: true))
         {
-            var raw = _keyValues.GetValue(Key);
+            var raw = RowOrSeed();
             var current = Parse(raw);
             if (current.Revision != expectedRevision) return new PwaSaveResult(true, current.Revision);
 
@@ -107,13 +127,8 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
                 Revision = current.Revision + 1,
                 Manifest = document.Manifest ?? new PwaStoredManifest(),
             };
-            var json = JsonSerializer.Serialize(next, Json);
 
-            if (raw is null)
-            {
-                _keyValues.SetValue(Key, json);
-            }
-            else if (!_keyValues.TrySetValue(Key, raw, json))
+            if (!_keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json)))
             {
                 return new PwaSaveResult(true, current.Revision);
             }
@@ -127,14 +142,23 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
 
     public void Reset()
     {
+        var done = false;
         using (var scope = _scopeProvider.CreateCoreScope(autoComplete: true))
         {
-            var next = new PwaStoredSettings { Revision = Parse(_keyValues.GetValue(Key)).Revision + 1 };
-            _keyValues.SetValue(Key, JsonSerializer.Serialize(next, Json));
+            for (var attempt = 0; attempt < ResetAttempts && !done; attempt++)
+            {
+                var raw = RowOrSeed();
+                var next = new PwaStoredSettings { Revision = Parse(raw).Revision + 1 };
+                done = _keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json));
+            }
         }
+
+        if (!done) throw new InvalidOperationException("PWA stored settings could not be reset: the row kept changing.");
 
         Announce();
     }
+
+    private const int ResetAttempts = 5;
 
     private PwaStoredSettings Parse(string? raw)
     {
@@ -144,6 +168,12 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
         {
             var document = JsonSerializer.Deserialize<PwaStoredSettings>(raw, Json);
             if (document is null) return new PwaStoredSettings();
+            if (document.Revision < 0 || document.Revision == long.MaxValue)
+            {
+                _logger.LogWarning("PWA stored settings have an unusable revision and were ignored.");
+                return new PwaStoredSettings();
+            }
+
             document.Manifest ??= new PwaStoredManifest();
             return document;
         }
@@ -175,24 +205,77 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
 /// </summary>
 internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 {
+    internal const int MaxFieldLength = 2000;
+
+    private static readonly System.Text.RegularExpressions.Regex HexColour =
+        new("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     private readonly IPwaSettingsStore _store;
+    private readonly PwaOptionsChangeTokenSource _changeToken;
+    private int _retryPending;
+    private Timer? _retryTimer;
 
-    public PwaSettingsOverlay(IPwaSettingsStore store) => _store = store;
+    public PwaSettingsOverlay(IPwaSettingsStore store, PwaOptionsChangeTokenSource changeToken)
+    {
+        _store = store;
+        _changeToken = changeToken;
+    }
 
-    public void PostConfigure(string? name, PwaOptions options) =>
-        Apply(options.Manifest, _store.Read().Manifest);
+    /// <summary>How long after a skipped or failed read the options are rebuilt to try again.</summary>
+    internal TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(30);
+
+    public void PostConfigure(string? name, PwaOptions options)
+    {
+        var stored = _store.Read(out var read);
+        if (!read)
+        {
+            ScheduleRetry();
+            return;
+        }
+
+        Apply(options.Manifest, stored.Manifest);
+    }
+
+    private void ScheduleRetry()
+    {
+        if (Interlocked.CompareExchange(ref _retryPending, 1, 0) != 0) return;
+
+        _retryTimer = new Timer(_ =>
+        {
+            Volatile.Write(ref _retryPending, 0);
+            _changeToken.Fire();
+        }, null, RetryDelay, Timeout.InfiniteTimeSpan);
+    }
+
+    internal static bool IsSane(PwaManifestField field, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxFieldLength) return false;
+
+        return field switch
+        {
+            PwaManifestField.StartUrl => value[0] == '/'
+                && !value.StartsWith("//", StringComparison.Ordinal)
+                && !value.Contains('\\')
+                && !PwaAssetGenerator.HasForeignScheme(value),
+            PwaManifestField.Display => PwaInstallService.KnownDisplayModes.Contains(value),
+            PwaManifestField.ThemeColor or PwaManifestField.BackgroundColor => HexColour.IsMatch(value),
+            _ => true,
+        };
+    }
 
     internal static void Apply(PwaManifestOptions target, PwaStoredManifest stored)
     {
-        if (!string.IsNullOrWhiteSpace(stored.Name)) target.Name = stored.Name;
-        if (!string.IsNullOrWhiteSpace(stored.ShortName)) target.ShortName = stored.ShortName;
-        if (!string.IsNullOrWhiteSpace(stored.Description)) target.Description = stored.Description;
-        if (!string.IsNullOrWhiteSpace(stored.ThemeColor)) target.ThemeColor = stored.ThemeColor;
-        if (!string.IsNullOrWhiteSpace(stored.BackgroundColor)) target.BackgroundColor = stored.BackgroundColor;
-        if (!string.IsNullOrWhiteSpace(stored.Display)) target.Display = stored.Display;
-        if (!string.IsNullOrWhiteSpace(stored.StartUrl)) target.StartUrl = stored.StartUrl;
+        if (IsSane(PwaManifestField.Name, stored.Name)) target.Name = stored.Name!;
+        if (IsSane(PwaManifestField.ShortName, stored.ShortName)) target.ShortName = stored.ShortName!;
+        if (IsSane(PwaManifestField.Description, stored.Description)) target.Description = stored.Description!;
+        if (IsSane(PwaManifestField.ThemeColor, stored.ThemeColor)) target.ThemeColor = stored.ThemeColor!;
+        if (IsSane(PwaManifestField.BackgroundColor, stored.BackgroundColor)) target.BackgroundColor = stored.BackgroundColor!;
+        if (IsSane(PwaManifestField.Display, stored.Display)) target.Display = stored.Display!;
+        if (IsSane(PwaManifestField.StartUrl, stored.StartUrl)) target.StartUrl = stored.StartUrl!;
     }
 }
+
+internal enum PwaManifestField { Name, ShortName, Description, ThemeColor, BackgroundColor, Display, StartUrl }
 
 /// <summary>Makes <c>IOptionsMonitor&lt;PwaOptions&gt;</c> rebuild when fired.</summary>
 internal sealed class PwaOptionsChangeTokenSource : IOptionsChangeTokenSource<PwaOptions>

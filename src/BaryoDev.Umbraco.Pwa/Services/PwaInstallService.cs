@@ -284,7 +284,7 @@ internal static class PwaInstallWeeks
 
 internal class PwaInstallService : IPwaInstallService
 {
-    private static readonly string[] KnownDisplayModes =
+    internal static readonly string[] KnownDisplayModes =
         ["standalone", "minimal-ui", "fullscreen", "browser"];
 
     // Platform is sniffed from the user agent by the client, so anything can arrive here.
