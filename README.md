@@ -263,10 +263,18 @@ the page's key.
   worker to its new URL, on every server of a load-balanced site. Member protection added to the
   page or a page above it is noticed when it is saved, and the options are checked again every time
   they rebuild.
-- **A republish reaches installed apps at their next worker update.** The worker carries a short
-  hash of the page's update date, so republishing changes the worker and browsers install it, and
-  the page is fetched again past the HTTP cache. Until then an installed app keeps the copy it has.
-  The install fetch always bypasses the HTTP cache, for a configured fallback too.
+- **Saving or publishing the page itself makes installed apps fetch it again.** The worker carries
+  a keyed hash of the page's update date, so after a save or publish of that page the worker
+  changes, browsers install it at their next worker update, and the page is fetched again past the
+  HTTP cache. Until then an installed app keeps the copy it has. The install fetch always bypasses
+  the HTTP cache, for a configured fallback too.
+- **Other changes do not.** A change to a page above it, a media item it shows, a child it lists,
+  or a template or layout file does not change the page's own update date, so installed apps keep
+  the old copy. Save the page again to push such a change.
+- **A refused page is removed from the cache.** If the install fetch is answered with a redirect
+  elsewhere or a response that must not be stored, the copy installed earlier is deleted. If the
+  site cannot be reached at that moment the earlier copy stays. A page at the same address that
+  only differs by a trailing slash or letter case is still stored.
 - **A page under a hostname cannot be chosen yet.** The offline page must be reachable at a
   relative URL on every hostname, so a page Umbraco gives an absolute URL for is refused. A change
   to domains or languages makes the choice be checked again.

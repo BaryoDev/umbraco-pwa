@@ -832,13 +832,80 @@ public class GeneratedAssetTests
         worker.ShouldContain("fetch(href, { cache: \"reload\"");
     }
 
-    private static string WorkerUpdated(DateTime? updated) =>
+    private static string WorkerUpdated(DateTime? updated, string? secret = "secret-one", bool settled = true) =>
         Generator(o =>
         {
             o.ServiceWorker.NavigationFallback = "/offline";
             o.ServiceWorker.PrecacheFallbackAssets = updated is not null;
             o.ServiceWorker.NavigationFallbackUpdated = updated;
+            o.ServiceWorker.NavigationFallbackSecret = secret;
+            o.ServiceWorker.NavigationFallbackSettled = settled;
         }).ServiceWorker();
+
+    private static string RevisionOf(string worker) =>
+        worker.Split('\n').Single(l => l.StartsWith("const NAV_FALLBACK_REV"));
+
+    [Fact]
+    public void The_revision_differs_between_two_secrets_and_is_equal_for_the_same_secret_and_date()
+    {
+        var date = new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+
+        RevisionOf(WorkerUpdated(date, "secret-one")).ShouldBe(RevisionOf(WorkerUpdated(date, "secret-one")));
+        RevisionOf(WorkerUpdated(date, "secret-one")).ShouldNotBe(RevisionOf(WorkerUpdated(date, "secret-two")));
+    }
+
+    [Fact]
+    public void The_revision_is_not_the_plain_hash_of_the_date_and_the_secret_is_not_in_the_worker()
+    {
+        var date = new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        var worker = WorkerUpdated(date, "secret-one");
+        var ticks = date.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        foreach (var plain in new[] { ticks, "fallback-rev:" + ticks })
+        {
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(plain)))
+                .ToLowerInvariant()[..10];
+            worker.ShouldNotContain(hash);
+        }
+
+        worker.ShouldNotContain("secret-one");
+    }
+
+    [Fact]
+    public void The_first_build_after_a_change_and_the_settled_build_give_different_revisions()
+    {
+        var date = new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+
+        var first = RevisionOf(WorkerUpdated(date, settled: false));
+        var settled = RevisionOf(WorkerUpdated(date, settled: true));
+
+        first.ShouldNotBe(settled);
+        settled.ShouldBe(RevisionOf(WorkerUpdated(date)));
+    }
+
+    [Fact]
+    public void The_same_ticks_give_the_same_revision_whatever_kind_the_date_has()
+    {
+        var utc = new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        var unspecified = new DateTime(utc.Ticks, DateTimeKind.Unspecified);
+        var local = new DateTime(utc.Ticks, DateTimeKind.Local);
+
+        RevisionOf(WorkerUpdated(unspecified)).ShouldBe(RevisionOf(WorkerUpdated(utc)));
+        RevisionOf(WorkerUpdated(local)).ShouldBe(RevisionOf(WorkerUpdated(utc)));
+    }
+
+    [Fact]
+    public void A_content_page_worker_deletes_a_refused_copy_and_the_previous_urls_copy()
+    {
+        var install = InstallHandler(WorkerUpdated(new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc)));
+        var worker = WorkerUpdated(new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc));
+
+        install.ShouldContain("settleFallback(true)");
+        install.ShouldContain("settleFallback(false)");
+        worker.ShouldContain("shell.delete(previous)");
+        worker.ShouldContain("if (refused) await shell.delete(current)");
+        WorkerUpdated(null).ShouldNotContain("settleFallback");
+    }
 
     [Fact]
     public void A_content_page_puts_a_revision_in_the_worker_and_a_static_fallback_does_not()
@@ -847,7 +914,7 @@ public class GeneratedAssetTests
         var configured = WorkerUpdated(null);
 
         chosen.ShouldContain("const NAV_FALLBACK_REV = \"");
-        chosen.ShouldContain("new URL(resp.url).pathname !== new URL(NAV_FALLBACK, self.location.origin).pathname");
+        chosen.ShouldContain("!samePath(new URL(resp.url).pathname, new URL(NAV_FALLBACK, self.location.origin).pathname)");
         configured.ShouldNotContain("NAV_FALLBACK_REV");
         configured.ShouldNotContain("resp.url");
     }

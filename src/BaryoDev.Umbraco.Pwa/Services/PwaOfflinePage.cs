@@ -161,8 +161,17 @@ internal sealed class PwaOptionsRebuilder
         });
     }
 
+    private int _settled = 1;
+
+    /// <summary>
+    /// False from an immediate rebuild until the delayed one runs. Any other rebuild, and a fresh
+    /// start, is settled, so the revision derived from it is stable.
+    /// </summary>
+    public bool Settled => Volatile.Read(ref _settled) == 1;
+
     public void RebuildNowAndAgain()
     {
+        Volatile.Write(ref _settled, 0);
         Rebuild();
         Schedule();
     }
@@ -222,6 +231,7 @@ internal sealed class PwaOptionsRebuilder
             if (_stopping) return;
         }
 
+        Volatile.Write(ref _settled, 1);
         Rebuild();
     }
 }
@@ -251,6 +261,9 @@ internal sealed class PwaOfflinePageWatch
 
     public Guid? Key => Volatile.Read(ref _watched)?.Key;
 
+    /// <summary>False between a rebuild caused by a notification and the delayed one after it.</summary>
+    public bool Settled => _rebuilder.Settled;
+
     private int _retried;
 
     /// <summary>
@@ -259,7 +272,10 @@ internal sealed class PwaOfflinePageWatch
     /// </summary>
     public void Watch(Guid? key, IReadOnlyList<int> ids, bool failed = false)
     {
-        Volatile.Write(ref _watched, key is { } k ? new Watched(k, ids) : null);
+        // A failed lookup knows nothing new, so the ids it had stay.
+        var previous = Volatile.Read(ref _watched);
+        var kept = failed && previous is not null && previous.Key == key ? previous.Ids : ids;
+        Volatile.Write(ref _watched, key is { } k ? new Watched(k, kept) : null);
 
         if (!failed)
         {

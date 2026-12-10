@@ -170,7 +170,7 @@ public class OfflinePageNodeTests
         var url = await Pick();
         try
         {
-            await SetRedirect(true);
+            await SetMode("login");
             var page = await Installed();
 
             var cached = await CacheKeys(page);
@@ -178,7 +178,7 @@ public class OfflinePageNodeTests
             cached.ShouldNotContain("/test-offline/login");
             (await page.EvaluateAsync<bool>("() => navigator.serviceWorker.controller !== null")).ShouldBeTrue();
 
-            await SetRedirect(false);
+            await SetMode("");
             page = await Installed();
             (await CacheKeys(page)).ShouldContain(url);
         }
@@ -188,25 +188,141 @@ public class OfflinePageNodeTests
         }
     }
 
-    private async Task SetRedirect(bool on)
+    [Theory]
+    [InlineData("slash")]
+    [InlineData("case")]
+    public async Task A_chosen_page_that_answers_at_the_same_path_with_another_slash_or_case_is_still_stored(string mode)
+    {
+        var url = await Pick();
+        try
+        {
+            await SetMode(mode);
+            var page = await Installed();
+
+            var cached = await CacheKeys(page);
+            cached.ShouldContain(url);
+            cached.ShouldNotContain("/test-offline/login");
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    [Fact]
+    public async Task A_refused_answer_deletes_the_copy_an_earlier_install_stored()
+    {
+        var url = await Pick();
+        try
+        {
+            var page = await Installed();
+            (await CacheKeys(page)).ShouldContain(url);
+
+            await SetMode("login");
+            await UpdateWorkerAfterRepublish(page, "Refused " + Guid.NewGuid().ToString("N")[..8]);
+
+            (await CacheKeys(page)).ShouldNotContain(url);
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    [Fact]
+    public async Task A_network_failure_keeps_the_copy_an_earlier_install_stored()
+    {
+        var url = await Pick();
+        try
+        {
+            var page = await Installed();
+            (await CacheKeys(page)).ShouldContain(url);
+
+            await SetMode("abort");
+            await UpdateWorkerAfterRepublish(page, "Unreachable " + Guid.NewGuid().ToString("N")[..8]);
+
+            (await CacheKeys(page)).ShouldContain(url);
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    [Fact]
+    public async Task Choosing_another_page_removes_the_previous_pages_copy_at_the_next_install()
+    {
+        var first = await Pick();
+        try
+        {
+            var page = await Installed();
+            (await CacheKeys(page)).ShouldContain(first);
+
+            var second = await Pick(other: true);
+            second.ShouldNotBe(first);
+            await UpdateWorker(page);
+
+            var cached = await CacheKeys(page);
+            cached.ShouldContain(second);
+            cached.ShouldNotContain(first);
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    private async Task SetMode(string mode)
     {
         using var http = new HttpClient();
-        using var response = await http.PostAsync($"{_site.BaseUrl}/test-offline/redirect?on={(on ? "true" : "false")}", null);
+        using var response = await http.PostAsync($"{_site.BaseUrl}/test-offline/mode?value={mode}", null);
         response.EnsureSuccessStatusCode();
     }
 
+    // Saves the page again so the worker text changes, waits for that, and lets the browser install it.
+    private async Task UpdateWorkerAfterRepublish(IPage page, string text)
+    {
+        var before = await Revision();
+        using (var http = new HttpClient())
+        {
+            using var response = await http.PostAsync($"{_site.BaseUrl}/test-offline/republish?text={Uri.EscapeDataString(text)}", null);
+            response.EnsureSuccessStatusCode();
+        }
+
+        await WaitForWorker(w => w.Contains("const NAV_FALLBACK_REV") && !w.Contains(before));
+        await UpdateWorker(page);
+    }
+
+    private async Task UpdateWorker(IPage page)
+    {
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        await page.EvaluateAsync(@"async () => {
+            const r = await navigator.serviceWorker.getRegistration();
+            await r.update();
+            const w = r.installing || r.waiting;
+            if (!w || w.state === 'activated') return;
+            await Promise.race([
+                new Promise((resolve) => w.addEventListener('statechange', () => { if (w.state === 'activated') resolve(); })),
+                new Promise((resolve) => setTimeout(resolve, 15000)),
+            ]);
+        }");
+        await page.WaitForTimeoutAsync(500);
+    }
+
+    // The value once the delayed rebuild that follows a change has run.
     private async Task<string> Revision()
     {
+        await Task.Delay(2500);
         using var http = new HttpClient();
         var worker = await http.GetStringAsync($"{_site.BaseUrl}/sw.js");
         var line = worker.Split('\n').Single(l => l.StartsWith("const NAV_FALLBACK_REV"));
         return line;
     }
 
-    private async Task<string> Pick()
+    private async Task<string> Pick(bool other = false)
     {
         using var http = new HttpClient();
-        using var response = await http.PostAsync($"{_site.BaseUrl}/test-offline/pick", null);
+        using var response = await http.PostAsync($"{_site.BaseUrl}/test-offline/pick?other={(other ? "true" : "false")}", null);
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
         var url = body.GetProperty("url").GetString()!;

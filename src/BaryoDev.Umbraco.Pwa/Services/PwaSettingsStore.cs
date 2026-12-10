@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
@@ -41,6 +42,11 @@ internal sealed class PwaStoredSettings
     // Left out of the row when no page is chosen, so a site that never picks one stores what it always did.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PwaStoredOfflinePage? OfflinePage { get; set; }
+
+    // The key of the offline page revision. Made once, shared by every server through this row, and
+    // never returned by the API or logged.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RevisionSecret { get; set; }
 }
 
 internal readonly record struct PwaSaveResult(bool Conflict, long Revision);
@@ -139,6 +145,9 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
                 Manifest = document.Manifest ?? new PwaStoredManifest(),
                 OfflinePage = KeyOrNull(document.OfflinePage),
             };
+            next.RevisionSecret = string.IsNullOrWhiteSpace(current.RevisionSecret)
+                ? (next.OfflinePage is not null ? Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)) : null)
+                : current.RevisionSecret;
 
             if (!_keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json)))
             {
@@ -263,12 +272,12 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         }
 
         Apply(options.Manifest, stored.Manifest);
-        ApplyOfflinePage(options.ServiceWorker, stored.OfflinePage?.DocumentKey);
+        ApplyOfflinePage(options.ServiceWorker, stored.OfflinePage?.DocumentKey, stored.RevisionSecret);
     }
 
     // A page that no longer resolves is ignored silently and the fallback stays whatever appsettings
     // said, so a dead URL never reaches the worker.
-    private void ApplyOfflinePage(PwaServiceWorkerOptions target, Guid? key)
+    private void ApplyOfflinePage(PwaServiceWorkerOptions target, Guid? key, string? secret)
     {
         if (_offlinePages is null) return;
 
@@ -279,6 +288,8 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
         target.NavigationFallback = url;
         target.NavigationFallbackUpdated = page.Updated;
+        target.NavigationFallbackSecret = secret;
+        target.NavigationFallbackSettled = _watch?.Settled ?? true;
         target.PrecacheFallbackAssets = true;
     }
 

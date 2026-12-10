@@ -866,6 +866,97 @@ public class PwaOfflinePageTests : IDisposable
         _store.Read().OfflinePage.ShouldBeNull();
     }
 
+    [Fact]
+    public async Task The_secret_is_made_at_the_first_save_of_a_page_kept_after_and_never_returned()
+    {
+        var page = Node();
+        await WaitForPage(page);
+        _store.Read().RevisionSecret.ShouldBeNull();
+
+        Choose(page);
+        var secret = _store.Read().RevisionSecret;
+        secret.ShouldNotBeNullOrWhiteSpace();
+
+        _store.TrySave(
+            new PwaStoredSettings
+            {
+                Manifest = new PwaStoredManifest { Name = "Again" },
+                OfflinePage = new PwaStoredOfflinePage { DocumentKey = page.Key },
+            },
+            _store.Read().Revision);
+        _store.Read().RevisionSecret.ShouldBe(secret);
+
+        var view = Body<PwaSettingsView>(Controller().Get(), 200);
+        System.Text.Json.JsonSerializer.Serialize(view).ShouldNotContain(secret!);
+
+        await WaitForWorker(w => w.Contains("const NAV_FALLBACK_REV"));
+        (await WorkerAsync()).ShouldNotContain(secret!);
+    }
+
+    [Fact]
+    public void A_row_that_never_had_a_page_stores_no_secret()
+    {
+        _store.TrySave(new PwaStoredSettings { Manifest = new PwaStoredManifest { Name = "Saved" } }, _store.Read().Revision);
+
+        _site.Resolve<IKeyValueService>().GetValue(PwaSettingsStore.Key)!.ShouldNotContain("revisionSecret");
+    }
+
+    private sealed class ResolvedResolver : IPwaOfflinePageResolver
+    {
+        public PwaOfflinePage Resolve(Guid documentKey) =>
+            new(true, "Page", "/page", null, [1], new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc));
+    }
+
+    [Fact]
+    public async Task A_build_right_after_a_change_is_unsettled_and_the_delayed_build_and_a_fresh_start_are_settled()
+    {
+        var source = new PwaOptionsChangeTokenSource();
+        var rebuilder = RebuilderOver(source);
+        var watch = new PwaOfflinePageWatch(rebuilder, _site.Resolve<DistributedCache>(), NullLogger<PwaOfflinePageWatch>.Instance);
+        var overlay = new PwaSettingsOverlay(
+            new FixedStore(new PwaStoredSettings
+            {
+                OfflinePage = new PwaStoredOfflinePage { DocumentKey = Guid.NewGuid() },
+                RevisionSecret = "stored-secret",
+            }),
+            source,
+            new PwaConfiguredManifest(),
+            new ResolvedResolver(),
+            watch);
+
+        PwaServiceWorkerOptions Build()
+        {
+            var options = Configured();
+            overlay.PostConfigure(null, options);
+            return options.ServiceWorker;
+        }
+
+        Build().NavigationFallbackSettled.ShouldBeTrue();
+        Build().NavigationFallbackSecret.ShouldBe("stored-secret");
+
+        rebuilder.RebuildNowAndAgain();
+        Build().NavigationFallbackSettled.ShouldBeFalse();
+
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Build().NavigationFallbackSettled.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void A_failed_lookup_keeps_the_ancestor_ids_the_watch_already_had()
+    {
+        var ancestor = Node();
+        var key = Guid.NewGuid();
+        var watch = WatchOver(new PwaOptionsChangeTokenSource());
+
+        watch.Watch(key, [ancestor.Id]);
+        watch.Watch(key, [], failed: true);
+
+        watch.Concerns([ancestor]).ShouldBeTrue();
+
+        watch.Watch(key, []);
+        watch.Concerns([ancestor]).ShouldBeFalse();
+    }
+
     private sealed class FixedStore(PwaStoredSettings document) : IPwaSettingsStore
     {
         public PwaStoredSettings Read(out bool read)

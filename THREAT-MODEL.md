@@ -151,7 +151,10 @@ and on other servers by the settings cache refresher, each followed by a second 
 later in case Umbraco's caches were behind. Domain and language saved and deleted notifications
 rebuild too. A page that fails goes back to the configured fallback, and a failed lookup is retried
 once. The worker stores the page only if its fetch ends on the same path, so a redirect to a
-sign-in page is never cached, and it carries only a hash of the page's update date.
+sign-in page is never cached. The worker carries a keyed hash of the page's update date, made with a
+random secret kept in the stored settings row and never returned or logged. Someone reading
+`/sw.js` can learn that the page changed, and nothing about when. A page that is refused at install
+(protected, unpublished or moved away) has its old copy deleted from the cache.
 
 Thin spot: protection applied by means that raise no notification, such as a direct database edit,
 is noticed at the next rebuild (a restart or any change to the page), not at once. Only Settings
