@@ -360,6 +360,7 @@ internal class PwaInstallService : IPwaInstallService
         var trackActiveDays = options.TrackActiveDays;
         var appLaunch = trackActiveDays
             && !funnelOnly
+            && !report.InstallEvent
             && (displayMode is "standalone" or "minimal-ui"
                 || (displayMode is "fullscreen" && fullscreenIsInstall));
 

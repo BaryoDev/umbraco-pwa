@@ -251,17 +251,16 @@ is recorded at all.
 With `TrackActiveDays` set to `true` the server keeps three more values on the row of each device in
 the cohort: the install day (UTC midnight), one bit per day for days 1 to 62 after the install, and the
 time of the last app launch. Nothing is stored per visit: several launches on one day leave exactly the
-same bit, so a sequence of visits cannot be rebuilt. The generated JavaScript does not change, and
-the server uses the report it already gets per launch.
+same bit, so a sequence of visits cannot be rebuilt. The generated JavaScript only marks the install
+report, and the server uses the report it already gets per launch.
 
 - **Cohort:** a device joins only on the report that marks it installed for the first time while
   `TrackActiveDays` is on. A device installed before the switch was turned on never joins and its
   values stay empty.
 - **App launch:** a report whose display mode is `standalone` or `minimal-ui` (or `fullscreen` when
   `Manifest.Display` is `fullscreen`). A browser-tab visit by an installed device does not count.
-  The report a browser sends when the app is installed from a tab arrives as `standalone`, so a
-  device already in the cohort that installs again from a tab is counted as opening the app that
-  day.
+  The report a browser sends when the app is installed is marked as an install event and is not a
+  launch: it sets no day and does not move the last launch time.
 - **Day 7 and day 30:** of the cohort installs that are at least 7 (or 30) days old, how many opened
   the app on day 7 (or 30) or any later day. The install day itself always counts as active and is
   not used. The dashboard also shows the median number of distinct days opened in days 1 to 29,
@@ -302,6 +301,39 @@ A well-formed report always returns `202` with no body, whether it was stored or
 is best-effort telemetry, so a client should never retry over it, and an answer that varied with
 the report's content would let an anonymous caller probe which device ids exist. Malformed
 requests are rejected on shape: `400`, `415` or `413`.
+
+## An install page you can link to
+
+A page whose only job is to get a visitor to install the app, so you can put its address in an
+email or behind a QR code. The install gesture differs by browser and most visitors do not know it,
+so the page detects the browser and shows only the steps that apply:
+
+- Android and desktop Chromium: an Install button, enabled once the browser fires
+  `beforeinstallprompt`, and the menu steps until then.
+- iPhone and iPad Safari: Share, then Add to Home Screen. Other iOS browsers are told to open Safari.
+- Any other browser: a line saying it cannot install the app.
+- Already installed (`display-mode: standalone` or `navigator.standalone`): a line saying so.
+
+The example is [`tests/TestSite/wwwroot/install.html`](tests/TestSite/wwwroot/install.html). It is
+one file with inline CSS and JavaScript, no build step and no requests to other hosts, and a
+browser test runs it in Chromium on every change.
+
+To use it:
+
+1. Copy the file to `wwwroot/install.html` in your site, or paste its `<style>`, markup and
+   `<script>` into a content template. Edit the wording and the button colour.
+2. Add the page to `InstallPrompt.HideOnPaths`, so the package's own banner does not appear on a
+   page that is already about installing:
+
+   ```jsonc
+   "InstallPrompt": { "HideOnPaths": ["/umbraco", "/install.html"] }
+   ```
+
+   Setting the list replaces the default, so keep `/umbraco`. For a content template use that
+   page's URL instead.
+3. Link to `/install.html`.
+
+It uses no absolute paths, so it works unchanged when the site is mounted under a path base.
 
 ## One site per install
 
