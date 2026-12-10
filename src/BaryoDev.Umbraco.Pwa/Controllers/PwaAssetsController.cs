@@ -37,10 +37,7 @@ public class PwaAssetsController : ControllerBase
     {
         if (!_options.CurrentValue.ServeAssets) return NotFound();
 
-        return Content(
-            _generator.Manifest(),
-            "application/manifest+json",
-            Encoding.UTF8);
+        return Content(_generator.Manifest(), "application/manifest+json", Encoding.UTF8);
     }
 
     [HttpGet("/sw.js")]
