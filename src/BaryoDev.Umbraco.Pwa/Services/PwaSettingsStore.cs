@@ -242,6 +242,7 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
         _retryTimer = new Timer(_ =>
         {
+            Interlocked.Exchange(ref _retryTimer, null)?.Dispose();
             Volatile.Write(ref _retryPending, 0);
             _changeToken.Fire();
         }, null, RetryDelay, Timeout.InfiniteTimeSpan);
