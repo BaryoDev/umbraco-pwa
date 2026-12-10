@@ -81,16 +81,19 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
         [Asp.Versioning.MapToApiVersion("1.0")]
         [Microsoft.AspNetCore.Mvc.HttpDelete("settings")]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsRevision), 200)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), 503)]
         public Microsoft.AspNetCore.Mvc.IActionResult Delete() { }
         [Asp.Versioning.MapToApiVersion("1.0")]
         [Microsoft.AspNetCore.Mvc.HttpGet("settings")]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsView), 200)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), 503)]
         public Microsoft.AspNetCore.Mvc.IActionResult Get() { }
         [Asp.Versioning.MapToApiVersion("1.0")]
         [Microsoft.AspNetCore.Mvc.HttpPut("settings")]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsErrors), 400)]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsRevision), 409)]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsSaveResult), 200)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), 503)]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Put([Microsoft.AspNetCore.Mvc.FromBody] BaryoDev.Umbraco.Pwa.Models.PwaSettingsSaveRequest request, System.Threading.CancellationToken cancellationToken) { }
     }
 }
