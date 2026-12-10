@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
@@ -27,10 +28,19 @@ internal sealed class PwaStoredManifest
     public string? Orientation { get; set; }
 }
 
+internal sealed class PwaStoredOfflinePage
+{
+    public Guid? DocumentKey { get; set; }
+}
+
 internal sealed class PwaStoredSettings
 {
     public long Revision { get; set; }
     public PwaStoredManifest Manifest { get; set; } = new();
+
+    // Left out of the row when no page is chosen, so a site that never picks one stores what it always did.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PwaStoredOfflinePage? OfflinePage { get; set; }
 }
 
 internal readonly record struct PwaSaveResult(bool Conflict, long Revision);
@@ -127,6 +137,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
             {
                 Revision = current.Revision + 1,
                 Manifest = document.Manifest ?? new PwaStoredManifest(),
+                OfflinePage = KeyOrNull(document.OfflinePage),
             };
 
             if (!_keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json)))
@@ -161,6 +172,9 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
 
     private const int ResetAttempts = 5;
 
+    private static PwaStoredOfflinePage? KeyOrNull(PwaStoredOfflinePage? page) =>
+        page?.DocumentKey is { } key && key != Guid.Empty ? new PwaStoredOfflinePage { DocumentKey = key } : null;
+
     private PwaStoredSettings Parse(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return new PwaStoredSettings();
@@ -176,6 +190,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
             }
 
             document.Manifest ??= new PwaStoredManifest();
+            document.OfflinePage = KeyOrNull(document.OfflinePage);
             return document;
         }
         catch (JsonException ex)
@@ -214,17 +229,23 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
     private readonly IPwaSettingsStore _store;
     private readonly PwaOptionsChangeTokenSource _changeToken;
     private readonly PwaConfiguredManifest _configured;
+    private readonly IPwaOfflinePageResolver? _offlinePages;
+    private readonly PwaOfflinePageWatch? _watch;
     private int _retryPending;
     private Timer? _retryTimer;
 
     public PwaSettingsOverlay(
         IPwaSettingsStore store,
         PwaOptionsChangeTokenSource changeToken,
-        PwaConfiguredManifest configured)
+        PwaConfiguredManifest configured,
+        IPwaOfflinePageResolver? offlinePages = null,
+        PwaOfflinePageWatch? watch = null)
     {
         _store = store;
         _changeToken = changeToken;
         _configured = configured;
+        _offlinePages = offlinePages;
+        _watch = watch;
     }
 
     /// <summary>How long after a skipped or failed read the options are rebuilt to try again.</summary>
@@ -242,6 +263,22 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         }
 
         Apply(options.Manifest, stored.Manifest);
+        ApplyOfflinePage(options.ServiceWorker, stored.OfflinePage?.DocumentKey);
+    }
+
+    // A page that no longer resolves is ignored silently and the fallback stays whatever appsettings
+    // said, so a dead URL never reaches the worker.
+    private void ApplyOfflinePage(PwaServiceWorkerOptions target, Guid? key)
+    {
+        if (_offlinePages is null) return;
+
+        var page = key is { } k ? _offlinePages.Resolve(k) : null;
+        _watch?.Watch(key, page?.PathIds ?? []);
+
+        if (page is not { Resolved: true, Url: { } url }) return;
+
+        target.NavigationFallback = url;
+        target.PrecacheFallbackAssets = true;
     }
 
     private void ScheduleRetry()

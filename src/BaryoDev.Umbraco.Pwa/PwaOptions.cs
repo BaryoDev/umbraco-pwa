@@ -412,6 +412,9 @@ public class PwaServiceWorkerOptions
     /// <summary>Shown when a navigation fails offline and nothing is cached.</summary>
     public string NavigationFallback { get; set; } = "/";
 
+    /// <summary>Set when the fallback is a page an editor chose, which is then precached with its assets.</summary>
+    internal bool PrecacheFallbackAssets { get; set; }
+
     /// <summary>
     /// Scripts the generated worker loads with <c>importScripts</c>, first thing, so a site can
     /// add its own handlers (push, sync) without replacing the worker.

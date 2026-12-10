@@ -1,0 +1,157 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.Playwright;
+using Shouldly;
+
+namespace BaryoDev.Umbraco.Pwa.Browser.Tests;
+
+/// <summary>
+/// A content node chosen as the offline page, with the real worker in a real browser: the node is
+/// served when a navigation fails offline, its stylesheet comes from the cache, and the default is
+/// served again once the choice is cleared. The test site creates the node and writes the stored
+/// row, because the settings API needs a backoffice token. The API itself is covered in the
+/// integration tests.
+/// </summary>
+[Collection(LiveSiteCollection.Name)]
+public class OfflinePageNodeTests
+{
+    private const string NodeTitle = "Offline fixture page";
+    private const string DefaultTitle = "PWA for Umbraco";
+    private const string Stylesheet = "/offline-fixture.css";
+
+    private readonly LiveSiteFixture _site;
+
+    public OfflinePageNodeTests(LiveSiteFixture site) => _site = site;
+
+    [Fact]
+    public async Task A_chosen_content_page_is_served_offline_with_its_stylesheet_applied_from_the_cache()
+    {
+        var url = await Pick();
+        try
+        {
+            var page = await Installed();
+
+            var cached = await CacheKeys(page);
+            cached.ShouldContain(url);
+            cached.ShouldContain(Stylesheet);
+
+            _site.DisableNetwork();
+            try
+            {
+                await page.GotoAsync($"/a-page-nobody-has-opened-{Guid.NewGuid():N}");
+
+                (await page.TitleAsync()).ShouldBe(NodeTitle);
+                (await page.Locator("#offline-fixture").InnerTextAsync()).ShouldBe("Offline from content");
+                (await page.EvalOnSelectorAsync<string>("body", "e => getComputedStyle(e).backgroundColor"))
+                    .ShouldBe("rgb(12, 34, 56)");
+            }
+            finally
+            {
+                _site.EnableNetwork();
+            }
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    [Fact]
+    public async Task After_the_choice_is_cleared_a_new_install_serves_the_default_offline_page_again()
+    {
+        var url = await Pick();
+        await Clear();
+        await WaitForWorker(w => !w.Contains(url));
+
+        var page = await Installed();
+
+        var cached = await CacheKeys(page);
+        cached.ShouldContain(LiveSiteFixture.Fallback);
+        cached.ShouldNotContain(url);
+        cached.ShouldNotContain(Stylesheet);
+
+        _site.DisableNetwork();
+        try
+        {
+            await page.GotoAsync($"/a-page-nobody-has-opened-{Guid.NewGuid():N}");
+
+            (await page.TitleAsync()).ShouldBe(DefaultTitle);
+        }
+        finally
+        {
+            _site.EnableNetwork();
+        }
+    }
+
+    private async Task<string> Pick()
+    {
+        using var http = new HttpClient();
+        using var response = await http.PostAsync($"{_site.BaseUrl}/test-offline/pick", null);
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var url = body.GetProperty("url").GetString()!;
+        url.ShouldStartWith("/");
+
+        await WaitForWorker(w => w.Contains($"const NAV_FALLBACK = \"{url}\";"));
+        return url;
+    }
+
+    private async Task Clear()
+    {
+        using var http = new HttpClient();
+        using var response = await http.PostAsync($"{_site.BaseUrl}/test-offline/clear", null);
+        response.EnsureSuccessStatusCode();
+    }
+
+    private async Task WaitForWorker(Func<string, bool> condition)
+    {
+        using var http = new HttpClient();
+        var worker = await http.GetStringAsync($"{_site.BaseUrl}/sw.js");
+        for (var i = 0; i < 100 && !condition(worker); i++)
+        {
+            await Task.Delay(100);
+            worker = await http.GetStringAsync($"{_site.BaseUrl}/sw.js");
+        }
+
+        condition(worker).ShouldBeTrue("the worker never reached the expected state");
+    }
+
+    private async Task<IPage> Installed()
+    {
+        _site.EnableNetwork();
+        var page = await _site.NewPageAsync();
+        await page.GotoAsync(LiveSiteFixture.EntryPage);
+
+        await page.EvaluateAsync(@"async () => {
+            for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+            for (const k of await caches.keys()) await caches.delete(k);
+        }");
+        await page.ReloadAsync();
+
+        await page.EvaluateAsync(@"async () => {
+            await navigator.serviceWorker.register('/sw.js');
+            await Promise.race([
+                navigator.serviceWorker.ready,
+                new Promise((_, reject) => setTimeout(() => reject(new Error('the worker never became ready')), 20000)),
+            ]);
+            if (navigator.serviceWorker.controller) return;
+            await Promise.race([
+                new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true })),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('the worker never took control')), 20000)),
+            ]);
+        }");
+
+        await page.WaitForTimeoutAsync(1500);
+        return page;
+    }
+
+    private static async Task<IReadOnlyList<string>> CacheKeys(IPage page) =>
+        await page.EvaluateAsync<string[]>(@"async () => {
+            const out = [];
+            for (const name of await caches.keys()) {
+                const cache = await caches.open(name);
+                for (const request of await cache.keys()) out.push(new URL(request.url).pathname);
+            }
+            return out;
+        }");
+}

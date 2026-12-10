@@ -173,6 +173,19 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public string? StartUrl { get; set; }
         public string? ThemeColor { get; set; }
     }
+    public class PwaOfflinePageSettings
+    {
+        public PwaOfflinePageSettings() { }
+        public System.Guid? DocumentKey { get; set; }
+    }
+    public class PwaOfflinePageView
+    {
+        public PwaOfflinePageView() { }
+        public System.Guid? DocumentKey { get; set; }
+        public string? Name { get; set; }
+        public bool Resolved { get; set; }
+        public string? Url { get; set; }
+    }
     public class PwaOfflinePlatform
     {
         public PwaOfflinePlatform() { }
@@ -251,6 +264,7 @@ namespace BaryoDev.Umbraco.Pwa.Models
     {
         public PwaSettingsSaveRequest() { }
         public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings? Manifest { get; set; }
+        public BaryoDev.Umbraco.Pwa.Models.PwaOfflinePageSettings? OfflinePage { get; set; }
         public long? Revision { get; set; }
     }
     public class PwaSettingsSaveResult
@@ -264,6 +278,7 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public PwaSettingsView() { }
         public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings Config { get; set; }
         public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings Effective { get; set; }
+        public BaryoDev.Umbraco.Pwa.Models.PwaOfflinePageView OfflinePage { get; set; }
         public long Revision { get; set; }
         public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings? Stored { get; set; }
     }

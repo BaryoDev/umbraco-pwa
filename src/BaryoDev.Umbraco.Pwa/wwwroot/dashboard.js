@@ -798,6 +798,8 @@ const ORIENTATIONS = [
   "portrait-primary", "portrait-secondary", "landscape-primary", "landscape-secondary",
 ];
 
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const asObject = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 const asText = (v) => (typeof v === "string" ? v : "");
 
@@ -810,6 +812,8 @@ class BaryoDevPwaManifest extends HTMLElement {
   #config = {};
   #draft = {};
   #fieldErrors = {};
+  #offline = { key: "", name: "", url: "", resolved: false };
+  #offlineDraft = "";
   #summary = [];
   #failure = "";
   #notice = "";
@@ -853,6 +857,14 @@ class BaryoDevPwaManifest extends HTMLElement {
     this.#config = asObject(view.config);
     this.#draft = {};
     for (const [key] of MANIFEST_FIELDS) this.#draft[key] = asText(stored[key]);
+    const page = asObject(view.offlinePage);
+    this.#offline = {
+      key: asText(page.documentKey),
+      name: asText(page.name),
+      url: asText(page.url),
+      resolved: page.resolved === true,
+    };
+    this.#offlineDraft = this.#offline.key;
   }
 
   async #load() {
@@ -877,6 +889,8 @@ class BaryoDevPwaManifest extends HTMLElement {
       const el = this.#control(key);
       if (el) this.#draft[key] = asText(el.value);
     }
+    const picker = this.#control("offlinePage");
+    if (picker) this.#offlineDraft = asText(picker.value).split(",")[0].trim();
   }
 
   // Runs one request with every button disabled, and puts the page back whatever happens.
@@ -925,7 +939,18 @@ class BaryoDevPwaManifest extends HTMLElement {
         manifest[key] = v.trim() ? v : null;
       }
 
-      const res = await this.#fetch("PUT", { revision: this.#revision, manifest });
+      // Sent only when it changed, so a save of other fields never re-checks a page nobody touched.
+      const body = { revision: this.#revision, manifest };
+      if (this.#offlineDraft !== this.#offline.key) {
+        if (this.#offlineDraft && !GUID.test(this.#offlineDraft)) {
+          this.#fieldErrors.offlinePage = "Enter the key of a page, such as 3f2504e0-4f89-11d3-9a0c-0305e82c3301.";
+          this.#failure = "Not saved. One field needs correcting.";
+          return;
+        }
+        body.offlinePage = { documentKey: this.#offlineDraft || null };
+      }
+
+      const res = await this.#fetch("PUT", body);
       if (res && res.status === 200) {
         const body = asObject(await res.json().catch(() => null));
         this.#warnings = Array.isArray(body.warnings) ? body.warnings.map(String) : [];
@@ -940,7 +965,7 @@ class BaryoDevPwaManifest extends HTMLElement {
           const message = asText(asObject(e).message);
           if (!message.trim()) continue;
           count++;
-          if (MANIFEST_FIELDS.some(([key]) => key === field)) this.#fieldErrors[field] = message;
+          if (field === "offlinePage" || MANIFEST_FIELDS.some(([key]) => key === field)) this.#fieldErrors[field] = message;
           else this.#summary.push(message);
         }
         this.#failure = count
@@ -1024,6 +1049,70 @@ class BaryoDevPwaManifest extends HTMLElement {
       </div>`;
   }
 
+  // The backoffice's own document picker when it has been loaded, and a plain key field when it has
+  // not. The picker is only defined once something in the backoffice has used it.
+  #offlineField() {
+    const error = this.#fieldErrors.offlinePage;
+    const id = "pwa-m-offlinePage";
+    const picker = customElements.get("umb-input-document") !== undefined;
+    const control = picker
+      ? `<umb-input-document id="${id}" max="1"></umb-input-document>`
+      : `<uui-input id="${id}" label="Offline page key" placeholder="Key of a published page"></uui-input>`;
+    const hint = picker
+      ? ""
+      : `<div class="pwa-m-hint">Paste the key of a published page that anyone can open. It is on the page's Info tab.</div>`;
+
+    let info;
+    if (!this.#offline.key) {
+      info = "The default offline page is in use.";
+    } else if (this.#offline.resolved) {
+      info = `Offline visitors see ${escapeHtml(this.#offline.name)} (${escapeHtml(this.#offline.url)}).`;
+    } else {
+      info = "The chosen page is not published, is protected or no longer exists, so the default offline page is in use.";
+    }
+
+    return `
+      <div class="pwa-m-field" data-offline>
+        <div class="pwa-m-head">
+          <label for="${id}">Offline page</label>
+          <uui-button class="pwa-m-offline-clear" look="secondary" compact label="Use the default offline page"
+            ${this.#busy ? "disabled" : ""}>Use the default offline page</uui-button>
+        </div>
+        <div class="pwa-m-control">${control}</div>
+        ${hint}
+        <div class="pwa-m-offline-info">${info}</div>
+        ${error ? `<div class="pwa-m-error" id="${id}-error">${escapeHtml(error)}</div>` : ""}
+      </div>`;
+  }
+
+  #fillOffline() {
+    const el = this.#control("offlinePage");
+    if (!el) return;
+    const clear = this.querySelector(".pwa-m-offline-clear");
+    const show = () => {
+      this.#offlineDraft = asText(el.value).split(",")[0].trim();
+      clear.style.display = this.#offlineDraft ? "" : "none";
+    };
+
+    if (el.localName === "umb-input-document") {
+      el.max = 1;
+      el.value = this.#offlineDraft;
+      el.readonly = this.#busy;
+    } else {
+      el.value = this.#offlineDraft;
+      el.disabled = this.#busy;
+    }
+    this.#announce(el, "offlinePage");
+    for (const type of ["input", "change"]) el.addEventListener(type, show);
+    show();
+
+    clear.addEventListener("click", () => {
+      if (this.#busy) return;
+      el.value = "";
+      show();
+    });
+  }
+
   // aria-describedby cannot cross a shadow root, so a reachable inner control gets the message as
   // its description; otherwise the host carries the reference to the visible message.
   async #announce(el, key) {
@@ -1080,7 +1169,9 @@ class BaryoDevPwaManifest extends HTMLElement {
       .pwa-m-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
       .pwa-m-head label { font-weight: 700; }
       .pwa-m-control { display: flex; align-items: center; gap: 8px; }
-      .pwa-m-control > uui-input, .pwa-m-control > uui-textarea, .pwa-m-control > uui-select { flex: 1; }
+      .pwa-m-control > uui-input, .pwa-m-control > uui-textarea, .pwa-m-control > uui-select,
+      .pwa-m-control > umb-input-document { flex: 1; }
+      .pwa-m-offline-info { font-size: 13px; margin-top: 4px; }
       .pwa-m-swatch { width: 24px; height: 24px; flex: none; border-radius: 3px;
         border: 1px solid var(--uui-color-border, #d8d7d9); }
       .pwa-m-error { color: var(--uui-color-danger, #d42054); font-size: 13px; margin-top: 4px; }
@@ -1132,7 +1223,7 @@ class BaryoDevPwaManifest extends HTMLElement {
         ${alert}`;
       rest = `
         ${warnings}
-        <div class="pwa-m-fields">${MANIFEST_FIELDS.map((f) => this.#field(f)).join("")}</div>
+        <div class="pwa-m-fields">${MANIFEST_FIELDS.map((f) => this.#field(f)).join("")}${this.#offlineField()}</div>
         <div class="pwa-m-actions">
           <uui-button id="pwa-m-save" look="primary" color="positive" label="Save manifest" ${disabled}>Save</uui-button>
           ${reset}
@@ -1147,6 +1238,7 @@ class BaryoDevPwaManifest extends HTMLElement {
     if (this.#state !== "ready") return;
 
     this.#fillControls();
+    this.#fillOffline();
     this.querySelector("#pwa-m-save").addEventListener("click", () => this.#save());
     this.querySelector("#pwa-m-reset")?.addEventListener("click", () => this.#ask(true));
     this.querySelector("#pwa-m-reset-no")?.addEventListener("click", () => this.#ask(false));

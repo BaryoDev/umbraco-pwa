@@ -272,6 +272,29 @@ public class PwaManifestSettings
     public string? Orientation { get; set; }
 }
 
+/// <summary>The content node an editor chose as the offline page.</summary>
+public class PwaOfflinePageSettings
+{
+    /// <summary>The key of a published, public page on this site. Null means the default offline page.</summary>
+    public Guid? DocumentKey { get; set; }
+}
+
+/// <summary>The chosen offline page, and whether it can be used right now.</summary>
+public class PwaOfflinePageView
+{
+    /// <summary>The stored key. Null when none is stored.</summary>
+    public Guid? DocumentKey { get; set; }
+
+    /// <summary>The page name. Null when nothing is stored or the page cannot be found.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>The page URL the worker uses. Null when nothing is stored or the page cannot be used.</summary>
+    public string? Url { get; set; }
+
+    /// <summary>True when a key is stored and the page is published, public and has a URL on this site.</summary>
+    public bool Resolved { get; set; }
+}
+
 /// <summary>The manifest settings in three layers, so an editor can see what each one contributes.</summary>
 public class PwaSettingsView
 {
@@ -286,6 +309,9 @@ public class PwaSettingsView
 
     /// <summary>What the manifest uses now: the saved fields over appsettings.</summary>
     public PwaManifestSettings Effective { get; set; } = new();
+
+    /// <summary>The chosen offline page, with its name and URL when it can still be used.</summary>
+    public PwaOfflinePageView OfflinePage { get; set; } = new();
 }
 
 public class PwaSettingsSaveRequest
@@ -295,6 +321,12 @@ public class PwaSettingsSaveRequest
 
     /// <summary>The fields to save. Required. An object with every field null clears them all.</summary>
     public PwaManifestSettings? Manifest { get; set; }
+
+    /// <summary>
+    /// Optional. Left out or null keeps the stored offline page as it is. An object with a null
+    /// <c>documentKey</c> clears it, and a key chooses that page.
+    /// </summary>
+    public PwaOfflinePageSettings? OfflinePage { get; set; }
 }
 
 public class PwaSettingsSaveResult

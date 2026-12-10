@@ -13,15 +13,37 @@ internal sealed class PwaSettingsValidator
     private readonly IOptionsMonitor<PwaOptions> _current;
     private readonly PwaConfiguredManifest _configured;
     private readonly PwaReadinessService _readiness;
+    private readonly IPwaOfflinePageResolver? _offlinePages;
 
     public PwaSettingsValidator(
         IOptionsMonitor<PwaOptions> current,
         PwaConfiguredManifest configured,
-        PwaReadinessService readiness)
+        PwaReadinessService readiness,
+        IPwaOfflinePageResolver? offlinePages = null)
     {
         _current = current;
         _configured = configured;
         _readiness = readiness;
+        _offlinePages = offlinePages;
+    }
+
+    /// <summary>
+    /// The offline page is shown to everyone, so the node must exist, be published, be open to the
+    /// public and have a URL on this site. Null when the key is acceptable or none is given.
+    /// </summary>
+    public PwaSettingsError? OfflinePageError(Guid? key)
+    {
+        if (key is not { } documentKey) return null;
+
+        var page = _offlinePages?.Resolve(documentKey);
+        if (page is { Resolved: true }) return null;
+
+        return new PwaSettingsError
+        {
+            Field = "offlinePage",
+            Message = "The offline page must be a published page that is open to everyone. "
+                + (page?.Problem ?? "That page could not be checked just now. Try again in a moment."),
+        };
     }
 
     /// <summary>The manifest fields from every source except the stored overlay.</summary>

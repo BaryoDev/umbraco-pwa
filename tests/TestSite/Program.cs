@@ -206,6 +206,8 @@ app.MapGet("/counting-entry", () =>
         + "<script src=\"/counting-client.js\" defer></script></body></html>",
         "text/html; charset=utf-8"));
 
+if (app.Configuration.GetValue<bool>("PwaTestSite:OfflineHooks")) OfflineFixtureHooks.Map(app);
+
 await app.RunAsync();
 
 static string Switched(string script, string marker, string replacement)

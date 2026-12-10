@@ -32,6 +32,8 @@ public class PwaComposer : IComposer
             sp => sp.GetRequiredService<PwaOptionsChangeTokenSource>());
         builder.Services.AddSingleton<PwaConfiguredManifest>();
         builder.Services.AddSingleton<IPwaSettingsStore, PwaSettingsStore>();
+        builder.Services.AddSingleton<IPwaOfflinePageResolver, PwaOfflinePageResolver>();
+        builder.Services.AddSingleton<PwaOfflinePageWatch>();
         builder.Services.AddSingleton<IPostConfigureOptions<PwaOptions>, PwaSettingsOverlay>();
         builder.CacheRefreshers().Add<PwaSettingsCacheRefresher>();
 
@@ -62,6 +64,12 @@ public class PwaComposer : IComposer
         builder.AddNotificationAsyncHandler<UmbracoApplicationStartingNotification, PwaMigrationHandler>();
         builder.AddNotificationHandler<UmbracoApplicationStartingNotification, PwaSettingsStartupHandler>();
         builder.AddNotificationAsyncHandler<UmbracoApplicationStartedNotification, PwaOneShotCheckHandler>();
+        builder.AddNotificationHandler<UmbracoApplicationStartedNotification, PwaOfflinePageStartedHandler>();
+        builder.AddNotificationHandler<ContentPublishedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<ContentUnpublishedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<ContentMovedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<ContentMovedToRecycleBinNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<ContentDeletedNotification, PwaOfflinePageHandler>();
     }
 }
 
