@@ -385,14 +385,14 @@ internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettings
 {
     internal static readonly Guid UniqueId = new("7e3c9a52-4b1d-4f6e-9a0c-5d2b8e61f3a7");
 
-    private readonly PwaOptionsChangeTokenSource _changeToken;
+    private readonly PwaOptionsRebuilder _rebuilder;
 
     public PwaSettingsCacheRefresher(
         AppCaches appCaches,
         IEventAggregator eventAggregator,
         ICacheRefresherNotificationFactory factory,
-        PwaOptionsChangeTokenSource changeToken)
-        : base(appCaches, eventAggregator, factory) => _changeToken = changeToken;
+        PwaOptionsRebuilder rebuilder)
+        : base(appCaches, eventAggregator, factory) => _rebuilder = rebuilder;
 
     public override Guid RefresherUniqueId => UniqueId;
 
@@ -400,7 +400,7 @@ internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettings
 
     public override void RefreshAll()
     {
-        _changeToken.Fire();
+        _rebuilder.RebuildNowAndAgain();
         base.RefreshAll();
     }
 }

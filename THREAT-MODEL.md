@@ -52,7 +52,7 @@ anything cached while one person was signed in is readable by whoever uses that 
 - **Whoever configures the site.** Trusted. If they can edit `appsettings.json` they can usually
   open a shell, so config is not a boundary.
 
-## The four boundaries
+## The five boundaries
 
 ### 1. Anonymous visitor to the report endpoint
 
@@ -129,6 +129,22 @@ protected content is signed in, so the rule above already covers them, and Umbra
 unauthenticated visitor to a login page before the response is rendered. An earlier version claimed
 to check this and did not: it passed a URL path where the service wanted a comma-separated node id
 path, so the check never fired. See #117.
+
+### 5. An editor-chosen page, cached for every visitor
+
+The offline page picked in the Settings section is stored in every visitor's browser, signed in or
+not, so a page that should not be public must never be chosen or stay chosen.
+
+Enforced: the page must exist, not be in the recycle bin, not be protected by Umbraco public access
+on itself or any ancestor, and have a published URL. The same checks run when the choice is saved
+and on every options rebuild. A rebuild is triggered by content publish, unpublish, move, trash and
+delete notifications, by public access saved and deleted notifications for the page or an ancestor,
+and on other servers by the settings cache refresher, each followed by a second rebuild a moment
+later in case Umbraco's caches were behind. A page that fails goes back to the configured fallback.
+
+Thin spot: protection applied by means that raise no notification, such as a direct database edit,
+is noticed at the next rebuild (a restart or any change to the page), not at once. Only Settings
+section users, who are administrators, can choose the page.
 
 ## Out of scope
 

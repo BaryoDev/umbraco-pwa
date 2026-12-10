@@ -327,8 +327,10 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
         // "/" keeps the worker it had before.
         var precacheAssets = sw.PrecacheFallbackAssets
             || !string.Equals(sw.NavigationFallback, "/", StringComparison.Ordinal);
-        var readHtml = precacheAssets ? "const html = await resp.clone().text();\n        " : string.Empty;
-        var assetsCall = precacheAssets ? ".then(() => precacheFallbackAssets(html))" : string.Empty;
+        var readHtml = precacheAssets ? "const copy = resp.clone();\n        " : string.Empty;
+        var putFallback = precacheAssets
+            ? "await caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));\n        await precacheFallbackAssets(copy);"
+            : "return caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));";
         var assetFns = precacheAssets ? FallbackAssetScript(J(Under("/umbraco/"))) : string.Empty;
 
         var meta = J($"{sw.CachePrefix}-meta");
@@ -385,7 +387,7 @@ self.addEventListener("install", (event) => {
             headers,
           });
         }
-        return caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired)){{assetsCall}};
+        {{putFallback}}
       })
       // A fallback that will not fetch today must not leave the site with no service worker.
       .catch(() => {})
@@ -684,7 +686,9 @@ self.addEventListener("fetch", (event) => {
 // only, capped, and never the backoffice or anything the worker skips. Each goes through storable()
 // and putBounded() like any other write, and a failure is ignored so install never depends on one.
 const FALLBACK_ASSET_LIMIT = 30;
-const FALLBACK_ASSET_HTML = 500000;
+const FALLBACK_ASSET_HTML = 200000;
+const FALLBACK_ASSET_FETCH_MS = 5000;
+const FALLBACK_ASSET_TOTAL_MS = 8000;
 const BACKOFFICE = {{backoffice}}.toLowerCase();
 
 function tagAttribute(attributes, name) {
@@ -696,7 +700,7 @@ function fallbackAssetUrls(html) {
   const base = new URL(NAV_FALLBACK, self.location.origin);
   const found = [];
   const text = html.slice(0, FALLBACK_ASSET_HTML);
-  const tags = /<(link|script|img)\b([^>]*)>/gi;
+  const tags = /<(link|script|img)\b([^>]{0,2000})>/gi;
   let tag;
   while (found.length < FALLBACK_ASSET_LIMIT && (tag = tags.exec(text)) !== null) {
     const name = tag[1].toLowerCase();
@@ -721,14 +725,24 @@ function fallbackAssetUrls(html) {
   return found;
 }
 
-function precacheFallbackAssets(html) {
-  return Promise.all(
-    fallbackAssetUrls(html).map((href) =>
-      fetch(href)
-        .then((resp) => (storable(resp) ? putBounded(SHELL, new Request(href), resp) : undefined))
-        .catch(() => {}),
-    ),
-  ).catch(() => {});
+// The fallback itself is already stored when this runs, so nothing here can lose it. Reading and
+// parsing sit inside the same bound as the fetches, so install is held for FALLBACK_ASSET_TOTAL_MS
+// at most.
+async function precacheFallbackAssets(copy) {
+  const work = (async () => {
+    const html = await copy.text();
+    await Promise.all(
+      fallbackAssetUrls(html).map((href) =>
+        fetch(href, { signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(FALLBACK_ASSET_FETCH_MS) : undefined })
+          .then((resp) => (storable(resp) ? putBounded(SHELL, new Request(href), resp) : undefined))
+          .catch(() => {}),
+      ),
+    );
+  })().catch(() => {});
+  let timer;
+  const limit = new Promise((resolve) => { timer = setTimeout(resolve, FALLBACK_ASSET_TOTAL_MS); });
+  await Promise.race([work, limit]);
+  clearTimeout(timer);
 }
 
 

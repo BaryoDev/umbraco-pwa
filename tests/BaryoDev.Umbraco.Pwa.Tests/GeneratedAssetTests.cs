@@ -846,7 +846,11 @@ public class GeneratedAssetTests
         }).ServiceWorker();
         var lines = worker.Split('\n');
 
-        worker.ShouldContain(".then(() => precacheFallbackAssets(html))");
+        worker.ShouldContain("await precacheFallbackAssets(copy);");
+        worker.IndexOf("c.put(NAV_FALLBACK, repaired)", StringComparison.Ordinal)
+            .ShouldBeLessThan(worker.IndexOf("await precacheFallbackAssets(copy);", StringComparison.Ordinal));
+        worker.ShouldContain("[^>]{0,2000}");
+        worker.ShouldContain("AbortSignal.timeout");
         worker.ShouldContain("const FALLBACK_ASSET_LIMIT = 30;");
         worker.ShouldContain("if (url.origin !== self.location.origin) continue;");
         worker.ShouldContain("SKIP.concat([BACKOFFICE, API_PREFIX])");

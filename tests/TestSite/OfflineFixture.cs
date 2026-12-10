@@ -19,7 +19,10 @@ public class PwaOfflineFixtureController : RenderController
 {
     public const string Html =
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Offline fixture page</title>"
-        + "<link rel=\"stylesheet\" href=\"/offline-fixture.css\"></head>"
+        + "<link rel=\"stylesheet\" href=\"/offline-fixture.css\">"
+        + "<link rel=\"stylesheet\" href=\"/offline-fixture-broken.css\">"
+        + "<link rel=\"stylesheet\" href=\"https://cross-origin.invalid/offline-fixture-cross.css\">"
+        + "<script src=\"/umbraco/offline-fixture-backoffice.js\"></script></head>"
         + "<body><h1 id=\"offline-fixture\">Offline from content</h1></body></html>";
 
     public PwaOfflineFixtureController(
@@ -118,6 +121,8 @@ public static class OfflineFixtureHooks
             Write(keyValues, refreshers, new { revision = DateTime.UtcNow.Ticks, manifest = new { }, offlinePage = new { documentKey = _node } });
             return Results.Json(new { key = _node, url });
         });
+
+        app.MapGet("/offline-fixture-broken.css", () => Results.StatusCode(500));
 
         app.MapPost("/test-offline/clear", (IKeyValueService keyValues, CacheRefresherCollection refreshers) =>
         {

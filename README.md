@@ -253,12 +253,16 @@ the page's key.
 - **What is precached.** At install the worker stores the page and the stylesheets, scripts and
   images its HTML names, so it is not unstyled offline. Only files on your own site, at most 30,
   never the backoffice or anything under `SkipPaths`, and a file that fails to load does not fail
-  the install. This applies to a configured `NavigationFallback` as well. A site that leaves it at
-  the default `/` gets the worker it had before.
+  the install. A `<base href>`, `srcset` and lazy-load attributes such as `data-src` are not
+  followed. This applies to a configured `NavigationFallback` as well: a site that sets one other
+  than `/` gets the asset precache even if it never picks a page, so its worker text changes on
+  upgrade and browsers install the new worker once. A site that leaves it at the default `/` gets
+  the worker it had before.
 - **When the page goes away** (unpublished, moved to the recycle bin or deleted) the worker quietly
   goes back to the appsettings fallback. Renaming, moving or republishing the page updates the
-  worker to its new URL, on every server of a load-balanced site. Protection added to the page later
-  is noticed the next time the options rebuild, such as a restart or any change to the page.
+  worker to its new URL, on every server of a load-balanced site. Member protection added to the
+  page or a page above it is noticed when it is saved, and the options are checked again every time
+  they rebuild.
 
 ## What it records
 

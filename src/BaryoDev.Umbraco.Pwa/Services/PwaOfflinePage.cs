@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Cache;
@@ -105,14 +106,109 @@ internal sealed class PwaOfflinePageResolver : IPwaOfflinePageResolver
 }
 
 /// <summary>
+/// Rebuilds the options now and once more shortly after, because Umbraco's own published content,
+/// URL and public access caches may not have caught up when the notification arrives. The second
+/// rebuild is scheduled without the caller's execution context, so no ambient scope follows it onto
+/// a pool thread. A burst shares one, and it never runs once the host is stopping. Nothing here
+/// throws into the caller.
+/// </summary>
+internal sealed class PwaOptionsRebuilder
+{
+    private static readonly TimeSpan Later = TimeSpan.FromSeconds(2);
+
+    private readonly PwaOptionsChangeTokenSource _changeToken;
+    private readonly ILogger<PwaOptionsRebuilder> _logger;
+    private readonly object _gate = new();
+    private Timer? _timer;
+    private bool _stopping;
+
+    public PwaOptionsRebuilder(
+        PwaOptionsChangeTokenSource changeToken,
+        IHostApplicationLifetime lifetime,
+        ILogger<PwaOptionsRebuilder> logger)
+    {
+        _changeToken = changeToken;
+        _logger = logger;
+        lifetime.ApplicationStopping.Register(() =>
+        {
+            lock (_gate)
+            {
+                _stopping = true;
+                _timer?.Dispose();
+                _timer = null;
+            }
+        });
+    }
+
+    public void RebuildNowAndAgain()
+    {
+        Rebuild();
+        Schedule();
+    }
+
+    private void Rebuild()
+    {
+        try
+        {
+            _changeToken.Fire();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The PWA options could not be rebuilt.");
+        }
+    }
+
+    private void Schedule()
+    {
+        try
+        {
+            lock (_gate)
+            {
+                if (_stopping) return;
+
+                if (_timer is not null)
+                {
+                    _timer.Change(Later, Timeout.InfiniteTimeSpan);
+                    return;
+                }
+
+                AsyncFlowControl? suppressed = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.SuppressFlow();
+                try
+                {
+                    _timer = new Timer(_ => OnTimer(), null, Later, Timeout.InfiniteTimeSpan);
+                }
+                finally
+                {
+                    suppressed?.Undo();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The second PWA options rebuild could not be scheduled.");
+        }
+    }
+
+    private void OnTimer()
+    {
+        lock (_gate)
+        {
+            _timer?.Dispose();
+            _timer = null;
+            if (_stopping) return;
+        }
+
+        Rebuild();
+    }
+}
+
+/// <summary>
 /// Remembers which node the last options build used, so a content notification can be told apart
 /// from one that has nothing to do with the offline page.
 /// </summary>
 internal sealed class PwaOfflinePageWatch
 {
-    private static readonly TimeSpan Trailing = TimeSpan.FromSeconds(2);
-
-    private readonly PwaOptionsChangeTokenSource _changeToken;
+    private readonly PwaOptionsRebuilder _rebuilder;
     private readonly DistributedCache _distributedCache;
     private readonly ILogger<PwaOfflinePageWatch> _logger;
     private sealed record Watched(Guid Key, IReadOnlyList<int> Ids);
@@ -120,11 +216,11 @@ internal sealed class PwaOfflinePageWatch
     private Watched? _watched;
 
     public PwaOfflinePageWatch(
-        PwaOptionsChangeTokenSource changeToken,
+        PwaOptionsRebuilder rebuilder,
         DistributedCache distributedCache,
         ILogger<PwaOfflinePageWatch> logger)
     {
-        _changeToken = changeToken;
+        _rebuilder = rebuilder;
         _distributedCache = distributedCache;
         _logger = logger;
     }
@@ -142,37 +238,48 @@ internal sealed class PwaOfflinePageWatch
         return entities.Any(e => e.Key == watched.Key || watched.Ids.Contains(e.Id));
     }
 
-    // Rebuilds here at once, then once more shortly after: Umbraco's own published content and URL
-    // caches may not have caught up with the notification when it arrives. Other servers are told the
-    // way a save tells them.
-    public void Changed(IEnumerable<IEntity> entities)
+    /// <summary>True when an entry protects the watched node or one of its ancestors.</summary>
+    public bool ConcernsAccess(IEnumerable<PublicAccessEntry> entries)
     {
-        if (!Concerns(entities)) return;
+        if (Volatile.Read(ref _watched) is not { } watched) return false;
 
-        _changeToken.Fire();
+        return entries.Any(e => watched.Ids.Contains(e.ProtectedNodeId));
+    }
+
+    public void Changed(IEnumerable<IEntity> entities) => Changed(() => Concerns(entities));
+
+    public void AccessChanged(IEnumerable<PublicAccessEntry> entries) => Changed(() => ConcernsAccess(entries));
+
+    // Rebuilds here at once, then once more shortly after. Other servers are told the way a save
+    // tells them. This runs on an editor's publishing thread, so nothing may throw out of it.
+    private void Changed(Func<bool> concerns)
+    {
         try
         {
+            if (!concerns()) return;
+
+            _rebuilder.RebuildNowAndAgain();
             _distributedCache.RefreshAll(PwaSettingsCacheRefresher.UniqueId);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "The PWA offline page changed but other servers could not be told.");
+            _logger.LogWarning(ex, "The PWA offline page changed but the options could not be rebuilt or other servers told.");
         }
-
-        _ = Task.Delay(Trailing).ContinueWith(_ => _changeToken.Fire(), TaskScheduler.Default);
     }
 }
 
 /// <summary>
 /// Rebuilds the options when the chosen offline page, or a page above it, is published, unpublished,
-/// moved, trashed or deleted. Nothing happens for any other node.
+/// moved, trashed or deleted, or when member protection is added or removed on it or above it. Nothing happens for any other node.
 /// </summary>
 internal sealed class PwaOfflinePageHandler(PwaOfflinePageWatch watch) :
     INotificationHandler<ContentPublishedNotification>,
     INotificationHandler<ContentUnpublishedNotification>,
     INotificationHandler<ContentMovedNotification>,
     INotificationHandler<ContentMovedToRecycleBinNotification>,
-    INotificationHandler<ContentDeletedNotification>
+    INotificationHandler<ContentDeletedNotification>,
+    INotificationHandler<PublicAccessEntrySavedNotification>,
+    INotificationHandler<PublicAccessEntryDeletedNotification>
 {
     public void Handle(ContentPublishedNotification notification) => watch.Changed(notification.PublishedEntities);
 
@@ -185,6 +292,10 @@ internal sealed class PwaOfflinePageHandler(PwaOfflinePageWatch watch) :
         watch.Changed(notification.MoveInfoCollection.Select(m => m.Entity));
 
     public void Handle(ContentDeletedNotification notification) => watch.Changed(notification.DeletedEntities);
+
+    public void Handle(PublicAccessEntrySavedNotification notification) => watch.AccessChanged(notification.SavedEntities);
+
+    public void Handle(PublicAccessEntryDeletedNotification notification) => watch.AccessChanged(notification.DeletedEntities);
 }
 
 /// <summary>

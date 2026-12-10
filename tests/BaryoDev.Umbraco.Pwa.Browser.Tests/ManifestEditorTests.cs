@@ -628,6 +628,11 @@ public class ManifestEditorTests
         (await page.Locator("[data-offline] uui-input").CountAsync()).ShouldBe(0);
         (await ValueOf(page, "offlinePage")).ShouldBe(PickedPage);
 
+        var group = page.Locator("[data-offline] .pwa-m-control");
+        await Assertions.Expect(group).ToHaveAttributeAsync("role", "group");
+        await Assertions.Expect(group).ToHaveAttributeAsync("aria-labelledby", "pwa-m-offlinePage-label");
+        await Assertions.Expect(page.Locator("#pwa-m-offlinePage-label")).ToHaveTextAsync("Offline page");
+
         await Type(page, "offlinePage", "");
         await page.Locator("#pwa-m-save").ClickAsync();
         await api.WaitForCalls("PUT", 1);

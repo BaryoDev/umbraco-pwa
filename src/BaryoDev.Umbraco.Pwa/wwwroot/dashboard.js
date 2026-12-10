@@ -1074,11 +1074,11 @@ class BaryoDevPwaManifest extends HTMLElement {
     return `
       <div class="pwa-m-field" data-offline>
         <div class="pwa-m-head">
-          <label for="${id}">Offline page</label>
+          <label id="${id}-label" for="${id}">Offline page</label>
           <uui-button class="pwa-m-offline-clear" look="secondary" compact label="Use the default offline page"
             ${this.#busy ? "disabled" : ""}>Use the default offline page</uui-button>
         </div>
-        <div class="pwa-m-control">${control}</div>
+        <div class="pwa-m-control"${picker ? ` role="group" aria-labelledby="${id}-label"` : ""}>${control}</div>
         ${hint}
         <div class="pwa-m-offline-info">${info}</div>
         ${error ? `<div class="pwa-m-error" id="${id}-error">${escapeHtml(error)}</div>` : ""}

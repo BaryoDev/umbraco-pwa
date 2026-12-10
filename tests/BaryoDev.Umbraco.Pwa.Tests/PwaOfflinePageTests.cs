@@ -5,7 +5,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Umbraco.Cms.Core;
@@ -413,7 +415,7 @@ public class PwaOfflinePageTests : IDisposable
         Choose(page);
 
         await WaitForWorker(w => w.Contains(FallbackLine(url)));
-        (await WorkerAsync()).ShouldContain("precacheFallbackAssets(html)");
+        (await WorkerAsync()).ShouldContain("precacheFallbackAssets(copy)");
     }
 
     [Fact]
@@ -431,7 +433,7 @@ public class PwaOfflinePageTests : IDisposable
             Constants.Security.SuperUserKey)).Success.ShouldBeTrue();
         PublishNode(page.Key);
 
-        await WaitForWorker(w => !w.Contains(FallbackLine(before)) && w.Contains("precacheFallbackAssets(html)"));
+        await WaitForWorker(w => !w.Contains(FallbackLine(before)) && w.Contains("precacheFallbackAssets(copy)"));
         var after = Resolver.Resolve(page.Key).Url!;
         after.ShouldNotBe(before);
         (await WorkerAsync()).ShouldContain(FallbackLine(after));
@@ -496,7 +498,7 @@ public class PwaOfflinePageTests : IDisposable
     {
         var ancestor = Node();
         var source = new PwaOptionsChangeTokenSource();
-        var watch = new PwaOfflinePageWatch(source, _site.Resolve<DistributedCache>(), NullLogger<PwaOfflinePageWatch>.Instance);
+        var watch = WatchOver(source);
         var token = source.GetChangeToken();
 
         watch.Watch(Guid.NewGuid(), [ancestor.Id]);
@@ -505,6 +507,100 @@ public class PwaOfflinePageTests : IDisposable
         watch.Changed([ancestor]);
 
         token.HasChanged.ShouldBeTrue();
+    }
+
+    private PwaOptionsRebuilder RebuilderOver(PwaOptionsChangeTokenSource source) =>
+        new(source, _site.Resolve<IHostApplicationLifetime>(), NullLogger<PwaOptionsRebuilder>.Instance);
+
+    private PwaOfflinePageWatch WatchOver(PwaOptionsChangeTokenSource source) =>
+        new(RebuilderOver(source), _site.Resolve<DistributedCache>(), NullLogger<PwaOfflinePageWatch>.Instance);
+
+    [Fact]
+    public async Task A_burst_of_changes_gets_one_delayed_rebuild_after_its_immediate_ones()
+    {
+        var source = new PwaOptionsChangeTokenSource();
+        var rebuilder = RebuilderOver(source);
+        var fired = 0;
+        using var _ = ChangeToken.OnChange(source.GetChangeToken, () => Interlocked.Increment(ref fired));
+
+        rebuilder.RebuildNowAndAgain();
+        rebuilder.RebuildNowAndAgain();
+        rebuilder.RebuildNowAndAgain();
+        Volatile.Read(ref fired).ShouldBe(3);
+
+        await Task.Delay(TimeSpan.FromSeconds(4));
+
+        Volatile.Read(ref fired).ShouldBe(4);
+    }
+
+    [Fact]
+    public void An_access_entry_on_the_chosen_page_or_above_it_concerns_the_watch_and_one_elsewhere_does_not()
+    {
+        var parent = Node();
+        var other = Node();
+        var watch = WatchOver(new PwaOptionsChangeTokenSource());
+        watch.Watch(Guid.NewGuid(), [parent.Id, -1]);
+
+        watch.ConcernsAccess([EntryFor(parent, other)]).ShouldBeTrue();
+        watch.ConcernsAccess([EntryFor(other, parent)]).ShouldBeFalse();
+    }
+
+    private PublicAccessEntry EntryFor(IEntitySlim protectedNode, IEntitySlim loginNode)
+    {
+        var content = _site.Resolve<IContentService>();
+        var protectedContent = content.GetById(protectedNode.Key)!;
+        var login = content.GetById(loginNode.Key)!;
+        return new PublicAccessEntry(
+            protectedContent,
+            login,
+            login,
+            [new PublicAccessRule { RuleType = Constants.Conventions.PublicAccess.MemberRoleRuleType, RuleValue = "pwa-members" }]);
+    }
+
+    private IEntitySlim Child(IEntitySlim parent)
+    {
+        var created = Run(_editing.CreateAsync(
+            new ContentCreateModel
+            {
+                ContentTypeKey = _site.Resolve<IContentTypeService>().Get(TypeAlias)!.Key,
+                ParentKey = parent.Key,
+                Variants = Named($"Child {Guid.NewGuid():N}"[..16]),
+                Properties = [],
+            },
+            Constants.Security.SuperUserKey));
+        created.Success.ShouldBeTrue();
+        PublishNode(created.Result.Content!.Key);
+        return Reload(created.Result.Content!.Key);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Protecting_the_chosen_page_or_its_parent_puts_the_worker_back_on_the_default(bool protectParent)
+    {
+        var parent = Node();
+        var chosen = protectParent ? Child(parent) : parent;
+        var login = Node();
+        await WaitForPage(chosen);
+        var url = Resolver.Resolve(chosen.Key).Url!;
+        url.ShouldNotBe("/");
+        Choose(chosen);
+        await WaitForWorker(w => w.Contains(FallbackLine(url)));
+
+        var access = _site.Resolve<IPublicAccessService>();
+        var entry = EntryFor(protectParent ? parent : chosen, login);
+        access.Save(entry).Success.ShouldBeTrue();
+        try
+        {
+            await WaitForWorker(w => !w.Contains(FallbackLine(url)));
+            var worker = await WorkerAsync();
+            worker.ShouldContain(FallbackLine("/"));
+            worker.ShouldNotContain("precacheFallbackAssets");
+        }
+        finally
+        {
+            access.Delete(entry);
+        }
     }
 
     // The API

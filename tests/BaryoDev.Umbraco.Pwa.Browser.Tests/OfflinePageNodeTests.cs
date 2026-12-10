@@ -57,6 +57,30 @@ public class OfflinePageNodeTests
     }
 
     [Fact]
+    public async Task Cross_origin_and_backoffice_assets_are_not_cached_and_a_failing_asset_does_not_break_install()
+    {
+        var url = await Pick();
+        try
+        {
+            var page = await Installed();
+
+            var cached = await CacheKeys(page);
+            cached.ShouldContain(url);
+            cached.ShouldContain(Stylesheet);
+            cached.ShouldNotContain("/offline-fixture-cross.css");
+            cached.ShouldNotContain("/umbraco/offline-fixture-backoffice.js");
+            cached.ShouldNotContain("/offline-fixture-broken.css");
+
+            var controlled = await page.EvaluateAsync<bool>("() => navigator.serviceWorker.controller !== null");
+            controlled.ShouldBeTrue();
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    [Fact]
     public async Task After_the_choice_is_cleared_a_new_install_serves_the_default_offline_page_again()
     {
         var url = await Pick();
