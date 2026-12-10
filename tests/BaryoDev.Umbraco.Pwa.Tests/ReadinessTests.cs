@@ -628,6 +628,56 @@ public class ReadinessTests
         }
     }
 
+    private async Task<PwaReadiness> CheckWithContentSync(bool enabled, bool serveAssets = true)
+    {
+        var options = _site.Resolve<IOptionsMonitor<PwaOptions>>().CurrentValue;
+        var originalEnabled = options.ServiceWorker.ContentSync.Enabled;
+        var originalServe = options.ServeAssets;
+
+        try
+        {
+            options.ServiceWorker.ContentSync.Enabled = enabled;
+            options.ServeAssets = serveAssets;
+            return await Check();
+        }
+        finally
+        {
+            options.ServiceWorker.ContentSync.Enabled = originalEnabled;
+            options.ServeAssets = originalServe;
+        }
+    }
+
+    [Fact]
+    public async Task The_content_sync_check_is_absent_while_the_option_is_off()
+    {
+        var readiness = await CheckWithContentSync(false);
+
+        readiness.Checks.ShouldNotContain(c => c.Name == "Content sync");
+        readiness.Checks.ShouldContain(c => c.Name == "Share target");
+    }
+
+    [Fact]
+    public async Task The_content_sync_check_says_what_it_needs_and_does_not_block()
+    {
+        var check = (await CheckWithContentSync(true)).Checks.Single(c => c.Name == "Content sync");
+
+        check.Passed.ShouldBeTrue();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("installed app");
+        check.Detail.ShouldContain("Chromium");
+        check.Detail.ShouldContain("Other browsers ignore it");
+    }
+
+    [Fact]
+    public async Task The_content_sync_check_warns_when_the_scripts_are_not_served()
+    {
+        var check = (await CheckWithContentSync(true, serveAssets: false)).Checks.Single(c => c.Name == "Content sync");
+
+        check.Passed.ShouldBeFalse();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("ServeAssets is off");
+    }
+
     private static PwaShareTarget ValidShare() => new()
     {
         Action = "/share",

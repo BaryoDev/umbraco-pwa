@@ -323,6 +323,17 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             ? string.Empty
             : $"importScripts({string.Join(", ", imports.Select(i => J(Under(i))))});\n";
 
+        // With ContentSync off the worker is byte for byte what it was before the feature existed,
+        // so the navigation handler keeps its inline skip check and the sync code is not emitted.
+        var sync = sw.ContentSync;
+        var skipCheck = sync.Enabled
+            ? "  if (isSkipped(path)) return;"
+            : "  // \"/umbraco/\" must also skip \"/umbraco\" itself, which serves the backoffice without a redirect.\n"
+              + "  if (SKIP.some((p) => path.startsWith(p) || (p.endsWith(\"/\") && path === p.slice(0, -1)))) return;";
+        var trackNote = sync.Enabled
+            ? "// Mirrors TrackInstalls. With tracking off no install record is written to the meta cache. The\n"
+              + "// content sync mark is written either way: it is a time the server chose, not visitor data."
+            : "// Mirrors TrackInstalls. With tracking off nothing is written to the meta cache.";
         // Only a configured or chosen fallback gets its assets precached, so a site on the default
         // "/" keeps the worker it had before.
         var precacheAssets = sw.PrecacheFallbackAssets
@@ -343,7 +354,7 @@ const SHELL = {{shell}};
 // Holds the activation time and, with TrackOfflineUse on, the month's two counters. Kept out of the
 // stale-cache cleanup so it survives restarts.
 const META = {{meta}};
-// Mirrors TrackInstalls. With tracking off nothing is written to the meta cache.
+{{trackNote}}
 const TRACK = {{(_options.CurrentValue.TrackInstalls ? "true" : "false")}};
 // Mirrors TrackInstalls and TrackOfflineUse. Off, nothing is counted, stored or answered.
 const COUNT = {{countOn}};
@@ -597,8 +608,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   const path = normalisePath(url.pathname);
-  // "/umbraco/" must also skip "/umbraco" itself, which serves the backoffice without a redirect.
-  if (SKIP.some((p) => path.startsWith(p) || (p.endsWith("/") && path === p.slice(0, -1)))) return;
+{{skipCheck}}
 
   // Live data: fresh when online, cached copy only as an offline fallback.
   if (path.startsWith(API_PREFIX)) {
@@ -674,11 +684,212 @@ self.addEventListener("fetch", (event) => {
 });
 """;
 
+        if (sync.Enabled) text += ContentSyncWorker(Under("/umbraco/pwa/api/changes"), Math.Clamp(sync.MaxPages, 1, 50));
+
         // The hash covers every byte of the worker except the value being computed, so any change
         // to the generated text, including configuration baked into it, gives a new version.
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant()[..10];
         return text.Replace(ShellVersionLine, $"const SHELL_VERSION = \"{hash}\";", StringComparison.Ordinal);
     }
+
+    // Appended only with ContentSync on, so a worker without it is byte for byte what it was.
+    private static string ContentSyncWorker(string changesUrl, int maxPages) => $$"""
+
+
+// Content sync. A periodic sync asks which pages changed and caches them the way a navigation
+// would have: no credentials, the same storable and cacheable rules, the same cache and key shape.
+const SYNC_TAG = {{J(ContentSyncTag)}};
+const SYNC_URL = {{J(changesUrl)}};
+const SYNC_MAX_PAGES = {{maxPages.ToString(CultureInfo.InvariantCulture)}};
+const SYNC_PAGE_BYTES = 1048576;
+const SYNC_RUN_BYTES = 4194304;
+const SYNC_URL_CHARS = 2000;
+const SYNC_LIST_BYTES = 65536;
+const SYNC_FETCH_MS = 10000;
+const SYNC_BATCH_MS = 7 * 24 * 60 * 60 * 1000;
+const SYNC_KEY = new URL("/__baryodev-pwa-sync", self.location.origin).href;
+// What a navigation sends, so a cached page is found by one whose Vary names Accept.
+const SYNC_ACCEPT =
+  "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
+
+// The one copy of the rule that keeps a path out of the cache, used by navigations and by sync.
+function isSkipped(path) {
+  // "/umbraco/" must also skip "/umbraco" itself, which serves the backoffice without a redirect.
+  return SKIP.some((p) => path.startsWith(p) || (p.endsWith("/") && path === p.slice(0, -1)));
+}
+
+self.addEventListener("periodicsync", (e) => {
+  if (e.tag === SYNC_TAG) e.waitUntil(sync());
+});
+
+function validMark(m) {
+  return typeof m === "string" && m.length > 0 && m.length < 200;
+}
+
+function readMark() {
+  return caches
+    .open(META)
+    .then((c) => c.match(SYNC_KEY))
+    .then((r) => (r ? r.json() : null))
+    .then((m) => {
+      if (!m || !validMark(m.mark)) return null;
+      const ok =
+        validMark(m.target) &&
+        typeof m.started === "number" &&
+        isFinite(m.started) &&
+        Array.isArray(m.pending) &&
+        m.pending.length > 0 &&
+        m.pending.length <= SYNC_MAX_PAGES &&
+        m.pending.every((d) => typeof d === "string" && d.length <= SYNC_URL_CHARS);
+      return { mark: m.mark, target: ok ? m.target : null, pending: ok ? m.pending : null, started: ok ? m.started : 0 };
+    })
+    .catch(() => null);
+}
+
+function writeMark(record) {
+  return caches
+    .open(META)
+    .then((c) => c.put(SYNC_KEY, new Response(JSON.stringify(record), { headers: { "Content-Type": "application/json" } })))
+    .catch(() => {});
+}
+
+// Settled means cached or never cacheable. Anything transient is unsettled and keeps the old mark,
+// and the pages not yet settled are kept as a pending batch for the next run.
+const SYNC_SETTLED = 0;
+const SYNC_RETRY = 1;
+const SYNC_STOP = 2;
+
+function syncSignal() {
+  return typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(SYNC_FETCH_MS) : undefined;
+}
+
+// Resolves a Blob, or null once the body is known to exceed cap. Stops reading as soon as it does.
+async function readCapped(resp, cap) {
+  if (Number(resp.headers.get("Content-Length")) > cap) return null;
+  if (!resp.body || typeof resp.body.getReader !== "function") {
+    const whole = await resp.blob();
+    return whole.size > cap ? null : whole;
+  }
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return new Blob(chunks);
+}
+
+async function syncPage(u, run) {
+  if (typeof u !== "string" || u.length > SYNC_URL_CHARS || !u.startsWith("/") || u.startsWith("//")) return SYNC_SETTLED;
+  const url = new URL(u, self.location.origin);
+  if (url.origin !== self.location.origin) return SYNC_SETTLED;
+
+  const path = normalisePath(url.pathname);
+  if (isSkipped(path) || path.startsWith(API_PREFIX)) return SYNC_SETTLED;
+
+  const remaining = SYNC_RUN_BYTES - run.bytes;
+  if (remaining <= 0) return SYNC_STOP;
+
+  // Omitted credentials, so a signed-in member's variant of a page is never what gets cached.
+  // No-store, so the HTTP cache cannot answer with a body from before a republish.
+  const req = new Request(url.href, { credentials: "omit", cache: "no-store", headers: { Accept: SYNC_ACCEPT } });
+  let blob;
+  let resp;
+  try {
+    resp = await fetch(req, { signal: syncSignal() });
+    if (resp.status >= 500 || resp.status === 408 || resp.status === 425 || resp.status === 429) return SYNC_RETRY;
+    if (!storable(resp)) return SYNC_SETTLED;
+    const length = resp.headers.get("Content-Length");
+    // Over the page limit will never fit, so it is settled. Within it but over what is left of the
+    // run, the run stops and the page stays pending.
+    if (length !== null && Number(length) > SYNC_PAGE_BYTES) return SYNC_SETTLED;
+    if (length !== null && Number(length) > remaining) return SYNC_STOP;
+    blob = await readCapped(resp, Math.min(SYNC_PAGE_BYTES, remaining));
+  } catch (e) {
+    return SYNC_RETRY;
+  }
+  if (!blob) return remaining < SYNC_PAGE_BYTES ? SYNC_STOP : SYNC_SETTLED;
+
+  // Fetch exposes the decoded body, so these headers would describe bytes that are not stored.
+  const headers = new Headers(resp.headers);
+  headers.delete("Content-Encoding");
+  headers.delete("Content-Length");
+  try {
+    await putBounded(SHELL, req, new Response(blob, { status: resp.status, statusText: resp.statusText, headers }));
+    run.bytes += blob.size;
+  } catch (e) {
+    // A refused write is not worth holding the mark back for.
+  }
+  return SYNC_SETTLED;
+}
+
+// Returns the URLs that did not settle, in order. Once the run stops, the rest are left unsettled.
+async function syncUrls(urls, run) {
+  const left = [];
+  let stopped = false;
+  for (const u of urls) {
+    if (stopped) {
+      left.push(u);
+      continue;
+    }
+    const outcome = await syncPage(u, run);
+    if (outcome === SYNC_SETTLED) continue;
+    left.push(u);
+    if (outcome === SYNC_STOP) stopped = true;
+  }
+  return left;
+}
+
+async function sync() {
+  try {
+    let stored = await readMark();
+    const run = { bytes: 0 };
+
+    if (stored && stored.pending && Date.now() - stored.started > SYNC_BATCH_MS) {
+      // A page that keeps failing must not pin the worker, so an old batch is dropped.
+      stored = { mark: stored.target, target: null, pending: null, started: 0 };
+      await writeMark({ mark: stored.mark });
+    }
+
+    // The endpoint is not asked while a batch is pending. A page republished meanwhile has a publish
+    // time after target, so the request after target lists it again and it is fetched anew.
+    if (stored && stored.pending) {
+      const left = await syncUrls(stored.pending, run);
+      if (left.length === 0) await writeMark({ mark: stored.target });
+      else await writeMark({ mark: stored.mark, target: stored.target, pending: left, started: stored.started });
+      return;
+    }
+
+    const resp = await fetch(SYNC_URL + (stored ? "?since=" + encodeURIComponent(stored.mark): ""), {
+      credentials: "omit",
+      cache: "no-store",
+      signal: syncSignal(),
+    });
+    if (resp.status !== 200) return;
+
+    const raw = await readCapped(resp, SYNC_LIST_BYTES);
+    if (!raw) return;
+    const body = JSON.parse(await raw.text());
+    if (!body || !validMark(body.mark) || !Array.isArray(body.urls)) return;
+
+    const left = await syncUrls(body.urls.slice(0, SYNC_MAX_PAGES), run);
+    // A list longer than this worker's cap leaves a tail it never sees, so it is not trusted:
+    // no new mark and no batch, and the next run asks again.
+    if (body.urls.length > SYNC_MAX_PAGES) return;
+    if (left.length === 0) await writeMark({ mark: body.mark });
+    else if (stored) await writeMark({ mark: stored.mark, target: body.mark, pending: left, started: Date.now() });
+  } catch (e) {
+    // Nothing is stored, so the next run starts from the same mark.
+  }
+}
+""";
 
     private static string FallbackAssetScript(string backoffice) => $$"""
 // The fallback page is useless offline if it renders unstyled, so the stylesheets, scripts and images
@@ -748,6 +959,9 @@ async function precacheFallbackAssets(copy) {
 
 """;
 
+    /// <summary>The periodic sync tag the worker listens for and the client registers.</summary>
+    internal const string ContentSyncTag = "baryodev-pwa-content";
+
     private const string ShellVersionLine = "const SHELL_VERSION = \"\";";
 
     /// <summary>Builds the client script for a site served at a domain root.</summary>
@@ -809,6 +1023,37 @@ async function precacheFallbackAssets(copy) {
         var offlineEnabled = offline.Enabled ? "true" : "false";
         var offlineText = J(string.IsNullOrWhiteSpace(offline.Message) ? new PwaOfflineNoticeOptions().Message : offline.Message);
         var offlineDismiss = J(string.IsNullOrWhiteSpace(offline.DismissText) ? "Dismiss" : offline.DismissText);
+
+        var sync = o.ServiceWorker.ContentSync;
+        var syncInterval = (Math.Max(1, (long)sync.MinIntervalHours) * 3600000L).ToString(CultureInfo.InvariantCulture);
+        var contentSync = sync.Enabled
+            ? $$"""
+  // Content sync. Runs after the worker registers and never delays it or anything else. Every
+  // condition is checked before asking, and any failure is swallowed.
+  var SYNC_TAG = {{J(ContentSyncTag)}};
+  var SYNC_INTERVAL = {{syncInterval}};
+
+  function contentSync(reg) {
+    if (!reg || !reg.periodicSync || !isInstalledMode(displayMode())) return;
+    if (!navigator.permissions || !navigator.permissions.query) return;
+    navigator.permissions.query({ name: "periodic-background-sync" }).then(function (s) {
+      if (s && s.state === "granted") {
+        return reg.periodicSync.register(SYNC_TAG, { minInterval: SYNC_INTERVAL });
+      }
+    }).catch(function () {});
+  }
+"""
+            : $$"""
+  // Content sync is off: a registration left by an earlier configuration is removed.
+  var SYNC_TAG = {{J(ContentSyncTag)}};
+
+  function contentSync(reg) {
+    if (!reg || !reg.periodicSync) return;
+    reg.periodicSync.getTags().then(function (tags) {
+      if (tags && tags.indexOf(SYNC_TAG) >= 0) return reg.periodicSync.unregister(SYNC_TAG);
+    }).catch(function () {});
+  }
+""";
 
         return $$"""
 // Generated by BaryoDev.Umbraco.Pwa. Registers the service worker and reports install status.
@@ -1081,6 +1326,7 @@ async function precacheFallbackAssets(copy) {
     }
   }
 
+{{contentSync}}
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       // Scope stated explicitly. A worker controls only URLs at or below its own location, so on a
@@ -1088,6 +1334,11 @@ async function precacheFallbackAssets(copy) {
       // legible and fails loudly rather than silently if the two ever disagree.
       navigator.serviceWorker
         .register(BASE + "/sw.js", { scope: BASE + "/" })
+        .catch(function () {});
+      // Own chain: register() can resolve while the worker still installs, and ready resolves with
+      // a registration that has an active worker, which periodicSync.register needs.
+      navigator.serviceWorker.ready
+        .then(function (reg) { contentSync(reg); })
         .catch(function () {});
     });
   }

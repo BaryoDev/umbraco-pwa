@@ -40,6 +40,12 @@ configuration. Left ungoverned that is a way to ask the server what it can reach
 
 **Visitors' cached pages.** Cache Storage belongs to the browser profile, not the visitor, so
 anything cached while one person was signed in is readable by whoever uses that browser next.
+The content sync in the worker (off by default) fetches pages with credentials omitted, so it
+never stores a signed-in variant, and caches only what a navigation would cache: the same
+status, `Cache-Control`, `Vary` and redirect rules, the same skipped paths, and a size budget.
+Registering the sync from the client sends nothing to the server: it is a call to the browser. The
+requests come later, from the worker: it asks the changes endpoint, then fetches each listed page,
+all same origin and without credentials.
 
 ## Actors
 
