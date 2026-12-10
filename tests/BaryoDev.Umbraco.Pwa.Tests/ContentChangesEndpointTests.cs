@@ -47,9 +47,9 @@ public class ContentChangesEndpointTests
 
         first.Urls.ShouldBeEmpty();
         first.Truncated.ShouldBeFalse();
-        var mark = DateTime.Parse(first.Mark, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-        mark.Kind.ShouldBe(DateTimeKind.Utc);
-        (DateTime.UtcNow - mark).ShouldBeLessThan(TimeSpan.FromMinutes(1));
+        var returned = DateTime.Parse(first.Mark, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        returned.Kind.ShouldBe(DateTimeKind.Utc);
+        (DateTime.UtcNow - returned).ShouldBeLessThan(TimeSpan.FromMinutes(1));
 
         var mark = Now();
         await Tick();
