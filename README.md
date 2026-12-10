@@ -97,13 +97,18 @@ use the folder of the start url.
 `Manifest:ShareTarget` is optional and unset by default. It adds the installed app to the share
 sheet on Android and desktop Chromium. iOS does not support share targets. The package has no
 receiving endpoint: `Action` is a page or controller on your site, so you can point it at any
-content URL. It must be a path on this site (one leading `/`, no scheme, no `//`) and is written
-under the path base. An invalid `Action` or `Method` leaves the whole share target out of the
+content URL. It must be a path on this site (one leading `/`, no scheme, no `//`, no `#`, a query
+string is fine) and is written as configured, so it is not prefixed with the path base. An invalid `Action` or `Method` leaves the whole share target out of the
 manifest. `Params` are the names the browser fills in (`Title`, `Text`, `Url`), and each is left out
 when empty. `Method` is `GET` (default) or `POST`. `Files` need `POST`, are ignored with `GET`, and
 make the manifest declare `multipart/form-data`; a `POST` without files uses
 `application/x-www-form-urlencoded`. The readiness check (advisory, never blocking) names an invalid
-or out-of-scope `Action`, files with `GET`, and a target that would share nothing.
+or out-of-scope `Action`, files with `GET`, file entries without a `Name` or an `Accept` value, and
+a target that would share nothing.
+
+A `GET` share puts the shared text in the URL, and the service worker caches a successful
+navigation under its full URL like any other page, so add the action path to
+`ServiceWorker:SkipPaths` to keep shared values out of the cache.
 
 Sharing a link into a search or "save this" page, with `GET`. The site reads
 `/save?title=...&text=...&link=...` from the query string:

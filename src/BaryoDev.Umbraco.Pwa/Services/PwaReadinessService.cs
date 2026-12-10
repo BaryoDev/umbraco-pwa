@@ -423,7 +423,11 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
         if (method is null)
             notes.Add("Method must be GET or POST, so the share target was left out of the manifest");
 
-        var hasFiles = (t.Files ?? new()).Any(f => f is not null);
+        var declared = (t.Files ?? new()).Count(f => f is not null);
+        var validFiles = PwaAssetGenerator.ValidShareFiles(t).Count;
+        var hasFiles = validFiles > 0;
+        if (declared > validFiles)
+            notes.Add("a file entry needs a Name and at least one Accept value");
         if (hasFiles && method == "GET")
             notes.Add("Files are declared with Method GET, and files need POST, so they were left out of the manifest");
 

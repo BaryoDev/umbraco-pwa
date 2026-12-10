@@ -528,6 +528,7 @@ public class GeneratedAssetTests
     [InlineData("javascript:alert(1)")]
     [InlineData("/\\other.example")]
     [InlineData("/sha re")]
+    [InlineData("/share#x")]
     public void A_share_target_with_an_invalid_action_is_left_out(string? action)
     {
         var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
@@ -553,21 +554,82 @@ public class GeneratedAssetTests
     }
 
     [Theory]
-    [InlineData("", "/share", "/share")]
-    [InlineData("/umbraco-pwa", "/share", "/umbraco-pwa/share")]
-    [InlineData("/deep/prefix/", "/share?x=1", "/deep/prefix/share?x=1")]
-    public void The_share_target_action_is_written_under_the_path_base(string pathBase, string action, string expected)
+    [InlineData("/share", "/share")]
+    [InlineData(" /share ", "/share")]
+    [InlineData("/share?source=pwa", "/share?source=pwa")]
+    [InlineData("/app/share", "/app/share")]
+    public void The_share_target_action_is_trimmed_and_written_as_configured(string action, string expected)
     {
         var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
         {
             Action = action,
             Params = new PwaShareTargetParams { Url = "link" },
-        }).Manifest(pathBase);
+        }).Manifest();
 
         var target = ShareTargetOf(manifest, out var doc);
         using (doc)
         {
             target.GetProperty("action").GetString().ShouldBe(expected);
+        }
+    }
+
+    [Fact]
+    public void A_method_with_spaces_and_lower_case_is_accepted()
+    {
+        var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = "/share",
+            Method = " post ",
+            Params = new PwaShareTargetParams { Title = "title" },
+        }).Manifest();
+
+        var target = ShareTargetOf(manifest, out var doc);
+        using (doc)
+        {
+            target.GetProperty("method").GetString().ShouldBe("POST");
+        }
+    }
+
+    [Fact]
+    public void Null_params_and_null_files_do_not_throw()
+    {
+        var generator = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = "/share",
+            Method = "POST",
+            Params = null!,
+            Files = null!,
+        });
+
+        var manifest = Should.NotThrow(() => generator.Manifest());
+
+        var target = ShareTargetOf(manifest, out var doc);
+        using (doc)
+        {
+            target.GetProperty("params").TryGetProperty("files", out _).ShouldBeFalse();
+        }
+    }
+
+    [Fact]
+    public void A_nameless_file_next_to_a_valid_one_keeps_only_the_valid_one()
+    {
+        var manifest = Generator(o => o.Manifest.ShareTarget = new PwaShareTarget
+        {
+            Action = "/share",
+            Method = "POST",
+            Files =
+            [
+                new PwaShareTargetFile { Name = null, Accept = ["image/*"] },
+                new PwaShareTargetFile { Name = "media", Accept = ["image/*"] },
+            ],
+        }).Manifest();
+
+        var target = ShareTargetOf(manifest, out var doc);
+        using (doc)
+        {
+            var files = target.GetProperty("params").GetProperty("files");
+            files.GetArrayLength().ShouldBe(1);
+            files[0].GetProperty("name").GetString().ShouldBe("media");
         }
     }
 

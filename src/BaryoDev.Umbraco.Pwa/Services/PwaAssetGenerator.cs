@@ -12,9 +12,6 @@ public interface IPwaAssetGenerator
 {
     string Manifest();
 
-    /// <summary>Builds the manifest for a site mounted at <paramref name="pathBase"/>.</summary>
-    /// <remarks>An overload with a default implementation, like <see cref="Client(string)"/>.</remarks>
-    string Manifest(string pathBase) => Manifest();
 
     string ServiceWorker();
 
@@ -80,7 +77,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
 
     /// <summary>
     /// Whether a share target action is a path on this site: one leading slash, no "//", no scheme,
-    /// and nothing a browser could read as another URL.
+    /// no fragment, and nothing a browser could read as another URL.
     /// </summary>
     internal static bool IsValidShareAction(string? value)
     {
@@ -94,7 +91,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             return false;
         }
 
-        return !value.Any(c => c == '\\' || char.IsWhiteSpace(c) || char.IsControl(c));
+        return !value.Any(c => c == '\\' || c == '#' || char.IsWhiteSpace(c) || char.IsControl(c));
     }
 
     /// <summary>"GET" or "POST" in upper case, or null for anything else.</summary>
@@ -122,7 +119,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
     private static string? NonBlank(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static object? ShareTarget(PwaManifestOptions m, string pathBase)
+    private static object? ShareTarget(PwaManifestOptions m)
     {
         if (ValidShareTarget(m) is not { } t)
         {
@@ -135,7 +132,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
 
         return new
         {
-            action = pathBase.TrimEnd('/') + t.Action!.Trim(),
+            action = t.Action!.Trim(),
             method = post ? "POST" : "GET",
             enctype = post
                 ? (files.Count > 0 ? "multipart/form-data" : "application/x-www-form-urlencoded")
@@ -152,9 +149,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
         };
     }
 
-    public string Manifest() => Manifest(string.Empty);
-
-    public string Manifest(string pathBase)
+    public string Manifest()
     {
         var m = _options.CurrentValue.Manifest;
         var name = string.IsNullOrWhiteSpace(m.Name) ? "App" : m.Name!;
@@ -205,7 +200,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
                         : null,
                 })
                 : null,
-            share_target = ShareTarget(m, pathBase),
+            share_target = ShareTarget(m),
         }, Json);
     }
 

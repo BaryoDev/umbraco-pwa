@@ -332,8 +332,9 @@ public class PwaShareTarget
 {
     /// <summary>
     /// A path on this site, such as <c>/share</c>: it starts with one slash and has no scheme and
-    /// no leading "//". Written under the path base. Anything else leaves the whole share target
-    /// out of the manifest and the readiness check names it.
+    /// no leading "//" and no fragment. Written as configured, so under a path base include it, the
+    /// same as shortcut urls. Anything else leaves the whole share target out of the manifest and
+    /// the readiness check names it.
     /// </summary>
     public string? Action { get; set; }
 

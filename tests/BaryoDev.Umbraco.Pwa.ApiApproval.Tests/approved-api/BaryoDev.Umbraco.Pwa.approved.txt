@@ -338,7 +338,6 @@ namespace BaryoDev.Umbraco.Pwa.Services
         string Client();
         string Client(string pathBase);
         string Manifest();
-        string Manifest(string pathBase);
         string ServiceWorker();
         string ServiceWorker(string pathBase);
     }

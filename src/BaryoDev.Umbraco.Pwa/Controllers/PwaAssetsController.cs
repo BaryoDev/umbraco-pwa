@@ -38,7 +38,7 @@ public class PwaAssetsController : ControllerBase
         if (!_options.CurrentValue.ServeAssets) return NotFound();
 
         return Content(
-            _generator.Manifest(Request.PathBase.Value ?? string.Empty),
+            _generator.Manifest(),
             "application/manifest+json",
             Encoding.UTF8);
     }
