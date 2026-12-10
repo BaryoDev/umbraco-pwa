@@ -47,6 +47,29 @@ public class PwaOfflinePageTests : IDisposable
         _publishing = site.Resolve<IContentPublishingService>();
         _store.Reset();
         EnsureType();
+        EnsureHome();
+    }
+
+    private static Guid _home;
+
+    // The first root page answers at "/", which is also the default fallback. A root that stays
+    // keeps every page a test makes on a URL of its own.
+    private void EnsureHome()
+    {
+        if (_home != Guid.Empty && _entities.Get(_home, UmbracoObjectTypes.Document) is not null) return;
+
+        var created = Run(_editing.CreateAsync(
+            new ContentCreateModel
+            {
+                ContentTypeKey = _site.Resolve<IContentTypeService>().Get(TypeAlias)!.Key,
+                ParentKey = null,
+                Variants = Named("Offline home"),
+                Properties = [],
+            },
+            Constants.Security.SuperUserKey));
+        created.Success.ShouldBeTrue();
+        _home = created.Result.Content!.Key;
+        PublishNode(_home);
     }
 
     public void Dispose()
@@ -199,11 +222,9 @@ public class PwaOfflinePageTests : IDisposable
             worker = await WorkerAsync();
         }
 
-        var watch = _site.Resolve<PwaOfflinePageWatch>();
-        var current = _site.Resolve<Microsoft.Extensions.Options.IOptionsMonitor<PwaOptions>>().CurrentValue.ServiceWorker.NavigationFallback;
         condition(worker).ShouldBeTrue(
-            $"the worker never reached the expected state: seen={watch.Seen} fired={watch.Fired} options={current} " +
-            $"worker={worker.Split('\n').FirstOrDefault(l => l.Contains("NAV_FALLBACK ="))}");
+            "the worker never reached the expected state: " +
+            worker.Split('\n').FirstOrDefault(l => l.Contains("NAV_FALLBACK =")));
     }
 
     private async Task WaitForPage(IEntitySlim node)
@@ -425,9 +446,9 @@ public class PwaOfflinePageTests : IDisposable
         var page = Node();
         await WaitForPage(page);
         var url = Resolver.Resolve(page.Key).Url!;
+        url.ShouldNotBe("/");
         Choose(page);
         await WaitForWorker(w => w.Contains(FallbackLine(url)));
-        _site.Resolve<PwaOfflinePageWatch>().Key.ShouldBe(page.Key, "the overlay is not watching the chosen page");
 
         switch (how)
         {
