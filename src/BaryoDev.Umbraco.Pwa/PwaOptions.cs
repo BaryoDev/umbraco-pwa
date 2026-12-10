@@ -436,8 +436,9 @@ public class PwaServiceWorkerOptions
 /// </summary>
 /// <remarks>
 /// The answer is a list of public page paths and an opaque mark to send back next time. It never
-/// includes protected, unpublished or trashed content, and carries no publish times. The service
-/// worker side comes in a following change: nothing calls the endpoint yet.
+/// includes protected, unpublished or trashed content, and carries no publish times. The generated
+/// service worker answers a periodic sync by calling it. Registering that sync comes in a following
+/// change, so nothing triggers it yet.
 /// </remarks>
 public class PwaContentSyncOptions
 {

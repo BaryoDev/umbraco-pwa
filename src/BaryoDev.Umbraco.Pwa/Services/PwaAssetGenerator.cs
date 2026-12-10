@@ -323,6 +323,18 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             ? string.Empty
             : $"importScripts({string.Join(", ", imports.Select(i => J(Under(i))))});\n";
 
+        // With ContentSync off the worker is byte for byte what it was before the feature existed,
+        // so the navigation handler keeps its inline skip check and the sync code is not emitted.
+        var sync = sw.ContentSync;
+        var skipCheck = sync.Enabled
+            ? "  if (isSkipped(path)) return;"
+            : "  // \"/umbraco/\" must also skip \"/umbraco\" itself, which serves the backoffice without a redirect.\n"
+              + "  if (SKIP.some((p) => path.startsWith(p) || (p.endsWith(\"/\") && path === p.slice(0, -1)))) return;";
+        var trackNote = sync.Enabled
+            ? "// Mirrors TrackInstalls. With tracking off no install record is written to the meta cache. The\n"
+              + "// content sync mark is written either way: it is a time the server chose, not visitor data."
+            : "// Mirrors TrackInstalls. With tracking off nothing is written to the meta cache.";
+
         var meta = J($"{sw.CachePrefix}-meta");
         var countOn = _options.CurrentValue.TrackInstalls && _options.CurrentValue.TrackOfflineUse ? "true" : "false";
 
@@ -333,7 +345,7 @@ const SHELL = {{shell}};
 // Holds the activation time and, with TrackOfflineUse on, the month's two counters. Kept out of the
 // stale-cache cleanup so it survives restarts.
 const META = {{meta}};
-// Mirrors TrackInstalls. With tracking off nothing is written to the meta cache.
+{{trackNote}}
 const TRACK = {{(_options.CurrentValue.TrackInstalls ? "true" : "false")}};
 // Mirrors TrackInstalls and TrackOfflineUse. Off, nothing is counted, stored or answered.
 const COUNT = {{countOn}};
@@ -587,8 +599,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   const path = normalisePath(url.pathname);
-  // "/umbraco/" must also skip "/umbraco" itself, which serves the backoffice without a redirect.
-  if (SKIP.some((p) => path.startsWith(p) || (p.endsWith("/") && path === p.slice(0, -1)))) return;
+{{skipCheck}}
 
   // Live data: fresh when online, cached copy only as an offline fallback.
   if (path.startsWith(API_PREFIX)) {
@@ -664,11 +675,121 @@ self.addEventListener("fetch", (event) => {
 });
 """;
 
+        if (sync.Enabled) text += ContentSyncWorker(Under("/umbraco/pwa/api/changes"), Math.Clamp(sync.MaxPages, 1, 50));
+
         // The hash covers every byte of the worker except the value being computed, so any change
         // to the generated text, including configuration baked into it, gives a new version.
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant()[..10];
         return text.Replace(ShellVersionLine, $"const SHELL_VERSION = \"{hash}\";", StringComparison.Ordinal);
     }
+
+    // Appended only with ContentSync on, so a worker without it is byte for byte what it was.
+    private static string ContentSyncWorker(string changesUrl, int maxPages) => $$"""
+
+
+// Content sync. A periodic sync asks which pages changed and caches them the way a navigation
+// would have: no credentials, the same storable and cacheable rules, the same cache and key shape.
+const SYNC_TAG = "baryodev-pwa-content";
+const SYNC_URL = {{J(changesUrl)}};
+const SYNC_MAX_PAGES = {{maxPages.ToString(CultureInfo.InvariantCulture)}};
+const SYNC_PAGE_BYTES = 1048576;
+const SYNC_RUN_BYTES = 4194304;
+const SYNC_KEY = new URL("/__baryodev-pwa-sync", self.location.origin).href;
+// What a navigation sends, so a cached page is found by one whose Vary names Accept.
+const SYNC_ACCEPT =
+  "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
+
+// The one copy of the rule that keeps a path out of the cache, used by navigations and by sync.
+function isSkipped(path) {
+  // "/umbraco/" must also skip "/umbraco" itself, which serves the backoffice without a redirect.
+  return SKIP.some((p) => path.startsWith(p) || (p.endsWith("/") && path === p.slice(0, -1)));
+}
+
+self.addEventListener("periodicsync", (e) => {
+  if (e.tag === SYNC_TAG) e.waitUntil(sync());
+});
+
+function readMark() {
+  return caches
+    .open(META)
+    .then((c) => c.match(SYNC_KEY))
+    .then((r) => (r ? r.json() : null))
+    .then((m) => (m && typeof m.mark === "string" && m.mark.length > 0 && m.mark.length < 200 ? m.mark : null))
+    .catch(() => null);
+}
+
+function writeMark(mark) {
+  return caches
+    .open(META)
+    .then((c) => c.put(SYNC_KEY, new Response(JSON.stringify({ mark }), { headers: { "Content-Type": "application/json" } })))
+    .catch(() => {});
+}
+
+// Resolves true when the page is settled, false when a later run should try it again.
+async function syncPage(u, run) {
+  if (typeof u !== "string" || !u.startsWith("/") || u.startsWith("//")) return true;
+  const url = new URL(u, self.location.origin);
+  if (url.origin !== self.location.origin) return true;
+
+  const path = normalisePath(url.pathname);
+  if (isSkipped(path) || path.startsWith(API_PREFIX)) return true;
+
+  // Omitted credentials, so a signed-in member's variant of a page is never what gets cached.
+  const req = new Request(url.href, { credentials: "omit", headers: { Accept: SYNC_ACCEPT } });
+  let resp;
+  try {
+    resp = await fetch(req);
+  } catch (e) {
+    return false;
+  }
+  if (resp.status >= 500) return false;
+  if (!storable(resp)) return true;
+  if (Number(resp.headers.get("Content-Length")) > SYNC_PAGE_BYTES) return true;
+
+  let blob;
+  try {
+    blob = await resp.blob();
+  } catch (e) {
+    return false;
+  }
+  if (blob.size > SYNC_PAGE_BYTES || run.bytes + blob.size > SYNC_RUN_BYTES) return true;
+
+  // Fetch exposes the decoded body, so these headers would describe bytes that are not stored.
+  const headers = new Headers(resp.headers);
+  headers.delete("Content-Encoding");
+  headers.delete("Content-Length");
+  try {
+    await putBounded(SHELL, req, new Response(blob, { status: resp.status, statusText: resp.statusText, headers }));
+    run.bytes += blob.size;
+  } catch (e) {
+    // A refused write is not worth holding the mark back for.
+  }
+  return true;
+}
+
+async function sync() {
+  try {
+    const stored = await readMark();
+    const resp = await fetch(SYNC_URL + (stored ? "?since=" + encodeURIComponent(stored) : ""), {
+      credentials: "omit",
+      cache: "no-store",
+    });
+    if (resp.status !== 200) return;
+
+    const body = await resp.json();
+    if (!body || typeof body.mark !== "string" || body.mark.length === 0 || !Array.isArray(body.urls)) return;
+
+    const run = { bytes: 0 };
+    let settled = true;
+    for (const u of body.urls.slice(0, SYNC_MAX_PAGES)) {
+      if (!(await syncPage(u, run))) settled = false;
+    }
+    if (settled) await writeMark(body.mark);
+  } catch (e) {
+    // Nothing is stored, so the next run starts from the same mark.
+  }
+}
+""";
 
     private const string ShellVersionLine = "const SHELL_VERSION = \"\";";
 

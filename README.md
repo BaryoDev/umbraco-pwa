@@ -371,8 +371,8 @@ requests are rejected on shape: `400`, `415` or `413`.
 
 `ServiceWorker:ContentSync:Enabled` turns on `GET /umbraco/pwa/api/changes?since=<mark>`, which tells
 a browser which public pages were published since it last asked. It is off by default, and while it is
-off the endpoint answers `404` and nothing is recorded. Nothing calls it yet: the worker side comes in a
-following change.
+off the endpoint answers `404` and nothing is recorded. The service worker side is described under
+[Periodic sync in the worker](#periodic-sync-in-the-worker). Nothing registers it yet.
 
 ```json
 { "mark": "2026-01-15T09:30:00.0000000Z", "urls": ["/news/spring-update/"], "truncated": false }
@@ -407,6 +407,30 @@ following change.
 ```json
 { "BaryoDev": { "Pwa": { "ServiceWorker": { "ContentSync": { "Enabled": true } } } } }
 ```
+
+### Periodic sync in the worker
+
+With `ContentSync:Enabled` on, the generated worker also handles a `periodicsync` event whose tag is
+`baryodev-pwa-content`. With it off the worker has no such handler and is unchanged. On the event it:
+
+1. reads the last mark it stored (in the `-meta` cache; it is a time the server chose and identifies
+   no one) and asks the changes endpoint, sending `since` only when it has a mark. Credentials are
+   omitted and the browser's HTTP cache is bypassed. Any answer other than `200`, or a network error,
+   ends the run and leaves the mark as it was;
+2. takes at most `MaxPages` URLs, and skips any that are not a path on the site, are under the
+   backoffice, the API prefix or `SkipPaths`, which is the same rule navigations use;
+3. fetches each page without credentials, so a signed-in member's version is never what is cached,
+   and stores it only when a navigation would have: `200`, not `no-store` or `private`, no `Vary: Cookie`,
+   not redirected. Pages are stored in the cache navigations read from, so an offline visit to that
+   URL is answered from it;
+4. stops storing at 1 MB for a page and 4 MB for a run. A page over budget is skipped, not an error.
+
+A `404`, a `410`, a page that is not storable and a skipped or over-budget page count as done. A
+network error or a `5xx` on any page means the run did not finish, the old mark is kept and the next run
+asks again. Otherwise the returned mark is stored. Nothing is logged.
+
+Registering the periodic sync from the page is not part of this change and comes with the next one, so
+until then no browser sends the event.
 
 ## An install page you can link to
 

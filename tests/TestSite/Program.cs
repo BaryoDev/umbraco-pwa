@@ -63,6 +63,15 @@ app.Use(async (context, next) =>
     await next();
 });
 
+if (builder.Configuration["PwaTestHooks"] == "true")
+{
+    app.Use(async (context, next) =>
+    {
+        if (HttpMethods.IsGet(context.Request.Method)) SyncHooks.Count(context.Request.Path.Value ?? string.Empty);
+        await next();
+    });
+}
+
 // Which build of the package this site is actually running, so the publish workflow can refuse to
 // ship something the playground never ran.
 //
@@ -206,6 +215,94 @@ app.MapGet("/counting-entry", () =>
         + "<script src=\"/counting-client.js\" defer></script></body></html>",
         "text/html; charset=utf-8"));
 
+// Hooks for the content sync browser tests. Mapped only when PwaTestHooks is set, which the browser
+// test fixture does and a deployed demo does not: they publish content and read request counts.
+if (builder.Configuration["PwaTestHooks"] == "true")
+{
+    // Counts every GET by path, so a test can tell a page that was fetched from one that was not.
+    app.MapGet("/test-hooks/hits", (string path) => Results.Json(new { count = SyncHooks.Hits(path) }));
+    app.MapPost("/test-hooks/hits-reset", () =>
+    {
+        SyncHooks.ResetHits();
+        return Results.Ok();
+    });
+
+    // Makes sure a home root exists and that a publish is listed at once rather than after the
+    // settle window. The window is internal to the package, so it is set by reflection.
+    app.MapPost("/test-hooks/prepare", async (IServiceProvider services) =>
+    {
+        var settleType = typeof(BaryoDev.Umbraco.Pwa.PwaOptions).Assembly
+            .GetType("BaryoDev.Umbraco.Pwa.Controllers.PwaChangesSettle")!;
+        settleType.GetProperty("Window")!.SetValue(services.GetRequiredService(settleType), TimeSpan.Zero);
+
+        await SyncHooks.EnsureAsync(services);
+        return Results.Ok();
+    });
+
+    app.MapPost("/test-hooks/publish", async (IServiceProvider services, string name) =>
+    {
+        await SyncHooks.EnsureAsync(services);
+        return Results.Json(new { url = await SyncHooks.PublishAsync(services, name) });
+    });
+
+    // Stands in for the changes endpoint, answering whatever list the test set.
+    app.MapPost("/test-hooks/stub-urls", (HttpRequest request) =>
+    {
+        SyncHooks.StubUrls = request.Query["u"].Select(u => u!).ToList();
+        return Results.Ok();
+    });
+
+    app.MapGet("/test-hooks/changes-stub", (string? since) =>
+    {
+        SyncHooks.StubSince.Add(since ?? string.Empty);
+        return Results.Json(
+            new { mark = "stub-" + SyncHooks.StubSince.Count, urls = SyncHooks.StubUrls, truncated = false },
+            statusCode: 200);
+    });
+
+    app.MapPost("/test-hooks/stub-reset", () =>
+    {
+        SyncHooks.StubUrls = [];
+        SyncHooks.StubSince.Clear();
+        return Results.Ok();
+    });
+
+    app.MapGet("/test-hooks/stub-since",() => Results.Json(SyncHooks.StubSince));
+
+    app.MapGet("/sync-stub/{name}", (string name) =>
+        name == "boom"
+            ? Results.Text("boom", statusCode: 500)
+            : Results.Text($"<!doctype html><html><body><h1>stub page {name}</h1></body></html>", "text/html; charset=utf-8"));
+
+    // The worker as it is with ContentSync on, asking the stub instead of the real endpoint.
+    app.MapGet("/sync-stub-sw.js", (IPwaAssetGenerator generator) =>
+        Results.Text(
+            Switched(
+                generator.ServiceWorker(),
+                "const SYNC_URL = \"/umbraco/pwa/api/changes\";",
+                "const SYNC_URL = \"/test-hooks/changes-stub\";"),
+            "text/javascript"));
+
+    // The worker as it is with ContentSync off, built from the same configuration.
+    app.MapGet("/sync-off-sw.js", (IConfiguration configuration) =>
+    {
+        var options = configuration.GetSection(BaryoDev.Umbraco.Pwa.PwaOptions.SectionName)
+            .Get<BaryoDev.Umbraco.Pwa.PwaOptions>() ?? new BaryoDev.Umbraco.Pwa.PwaOptions();
+        options.ServiceWorker.ContentSync.Enabled = false;
+
+        var type = typeof(BaryoDev.Umbraco.Pwa.PwaOptions).Assembly
+            .GetType("BaryoDev.Umbraco.Pwa.Services.PwaAssetGenerator")!;
+        var generator = (IPwaAssetGenerator)Activator.CreateInstance(
+            type, new FixedOptionsMonitor<BaryoDev.Umbraco.Pwa.PwaOptions>(options))!;
+        var worker = generator.ServiceWorker();
+
+        if (worker.Contains("periodicsync"))
+            throw new InvalidOperationException("The worker built with ContentSync off still has the handler.");
+
+        return Results.Text(worker, "text/javascript");
+    });
+}
+
 await app.RunAsync();
 
 static string Switched(string script, string marker, string replacement)
@@ -233,6 +330,114 @@ static string WorkerWithFallback(IPwaAssetGenerator generator, string fallback)
     }
 
     return worker.Replace(marker, $"const NAV_FALLBACK = \"{fallback}\";");
+}
+
+sealed class FixedOptionsMonitor<T>(T value) : Microsoft.Extensions.Options.IOptionsMonitor<T>
+{
+    public T CurrentValue { get; } = value;
+
+    public T Get(string? name) => CurrentValue;
+
+    public IDisposable? OnChange(Action<T, string?> listener) => null;
+}
+
+static class SyncHooks
+{
+    private const string Alias = "pwaSyncPage";
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> HitCounts = new();
+    private static Guid _typeKey;
+    private static Guid _templateKey;
+    private static bool _ready;
+
+    public static List<string> StubUrls { get; set; } = [];
+
+    public static List<string> StubSince { get; } = [];
+
+    public static void Count(string path) => HitCounts.AddOrUpdate(path.ToLowerInvariant(), 1, (_, n) => n + 1);
+
+    public static int Hits(string path) => HitCounts.TryGetValue(path.ToLowerInvariant(), out var n) ? n : 0;
+
+    public static void ResetHits() => HitCounts.Clear();
+
+    // The content type, its template and a home root. Pages are roots too, so no allowed-children
+    // rule applies, and the home page being first keeps every other root's URL off "/".
+    public static async Task EnsureAsync(IServiceProvider services)
+    {
+        await Gate.WaitAsync();
+        try
+        {
+            if (_ready) return;
+
+            var userKey = Umbraco.Cms.Core.Constants.Security.SuperUserKey;
+            var strings = services.GetRequiredService<Umbraco.Cms.Core.Strings.IShortStringHelper>();
+
+            var template = new Umbraco.Cms.Core.Models.Template(strings, "Pwa sync page", Alias)
+            {
+                Content = "@inherits Umbraco.Cms.Web.Common.Views.UmbracoViewPage\n"
+                    + "<!doctype html><html><body><h1>sync page @Model.Name</h1></body></html>",
+            };
+            var createdTemplate = await services
+                .GetRequiredService<Umbraco.Cms.Core.Services.ITemplateService>()
+                .CreateAsync(template, userKey);
+            if (!createdTemplate.Success) throw new InvalidOperationException("The test template was not created.");
+            _templateKey = createdTemplate.Result!.Key;
+
+            var type = new Umbraco.Cms.Core.Models.ContentType(strings, -1)
+            {
+                Alias = Alias,
+                Name = "Pwa sync page",
+                AllowedAsRoot = true,
+            };
+            type.AllowedTemplates = [createdTemplate.Result!];
+            type.SetDefaultTemplate(createdTemplate.Result!);
+            var createdType = await services
+                .GetRequiredService<Umbraco.Cms.Core.Services.IContentTypeService>()
+                .CreateAsync(type, userKey);
+            if (!createdType.Success) throw new InvalidOperationException("The test content type was not created.");
+            _typeKey = type.Key;
+
+            await PublishCoreAsync(services, "pwa-sync-home");
+            _ready = true;
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    public static async Task<string> PublishAsync(IServiceProvider services, string name)
+    {
+        await PublishCoreAsync(services, name);
+        return "/" + name + "/";
+    }
+
+    private static async Task PublishCoreAsync(IServiceProvider services, string name)
+    {
+        var userKey = Umbraco.Cms.Core.Constants.Security.SuperUserKey;
+
+        var created = await services
+            .GetRequiredService<Umbraco.Cms.Core.Services.IContentEditingService>()
+            .CreateAsync(
+                new Umbraco.Cms.Core.Models.ContentEditing.ContentCreateModel
+                {
+                    ContentTypeKey = _typeKey,
+                    ParentKey = null,
+                    TemplateKey = _templateKey,
+                    InvariantName = name,
+                    InvariantProperties = [],
+                },
+                userKey);
+        if (!created.Success) throw new InvalidOperationException($"The page {name} was not created: {created.Status}.");
+
+        var published = await services
+            .GetRequiredService<Umbraco.Cms.Core.Services.IContentPublishingService>()
+            .PublishAsync(
+                created.Result.Content!.Key,
+                [new Umbraco.Cms.Core.Models.ContentPublishing.CulturePublishScheduleModel { Culture = "*" }],
+                userKey);
+        if (!published.Success) throw new InvalidOperationException($"The page {name} was not published: {published.Status}.");
+    }
 }
 
 // Top-level statements generate an internal Program class. WebApplicationFactory<Program> needs it
