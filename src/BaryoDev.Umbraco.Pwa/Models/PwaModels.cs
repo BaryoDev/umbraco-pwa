@@ -256,3 +256,68 @@ public class PwaCheck
     /// <summary>A recommendation rather than a requirement. Does not block installability.</summary>
     public bool Advisory { get; set; }
 }
+
+/// <summary>
+/// The manifest fields an editor can set. A null or blank field means "use appsettings".
+/// </summary>
+public class PwaManifestSettings
+{
+    public string? Name { get; set; }
+    public string? ShortName { get; set; }
+    public string? Description { get; set; }
+    public string? ThemeColor { get; set; }
+    public string? BackgroundColor { get; set; }
+    public string? Display { get; set; }
+    public string? StartUrl { get; set; }
+    public string? Orientation { get; set; }
+}
+
+/// <summary>The manifest settings in three layers, so an editor can see what each one contributes.</summary>
+public class PwaSettingsView
+{
+    /// <summary>Moves on every save and every reset. Send it back with the next save.</summary>
+    public long Revision { get; set; }
+
+    /// <summary>What an editor saved. Null when nothing is saved.</summary>
+    public PwaManifestSettings? Stored { get; set; }
+
+    /// <summary>What appsettings alone say.</summary>
+    public PwaManifestSettings Config { get; set; } = new();
+
+    /// <summary>What the manifest uses now: the saved fields over appsettings.</summary>
+    public PwaManifestSettings Effective { get; set; } = new();
+}
+
+public class PwaSettingsSaveRequest
+{
+    /// <summary>The revision last read. A save against any other revision is refused.</summary>
+    public long Revision { get; set; }
+
+    public PwaManifestSettings Manifest { get; set; } = new();
+}
+
+public class PwaSettingsSaveResult
+{
+    public long Revision { get; set; }
+
+    /// <summary>Problems the save did not cause and could not fix, or recommendations.</summary>
+    public List<string> Warnings { get; set; } = new();
+}
+
+public class PwaSettingsRevision
+{
+    public long Revision { get; set; }
+}
+
+public class PwaSettingsError
+{
+    /// <summary>The field to correct, such as <c>startUrl</c>.</summary>
+    public string Field { get; set; } = string.Empty;
+
+    public string Message { get; set; } = string.Empty;
+}
+
+public class PwaSettingsErrors
+{
+    public List<PwaSettingsError> Errors { get; set; } = new();
+}

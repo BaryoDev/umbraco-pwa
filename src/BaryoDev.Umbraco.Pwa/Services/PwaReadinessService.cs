@@ -70,9 +70,18 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
         HttpRequest request,
         CancellationToken ct = default)
     {
+        return await CheckAsync(request, _options.CurrentValue, ct);
+    }
+
+    /// <summary>Runs every check against <paramref name="options"/> instead of the live options.</summary>
+    internal async Task<PwaReadiness> CheckAsync(
+        HttpRequest request,
+        PwaOptions options,
+        CancellationToken ct)
+    {
         List<PwaCheck> checks = [CreateHttpsCheck(request), CreateForwardedHeadersCheck(request)];
 
-        await AddCommonChecksAsync(checks, ct);
+        await AddCommonChecksAsync(checks, options, ct);
 
         return CreateResult(checks);
     }
@@ -89,7 +98,7 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
     {
         var checks = new List<PwaCheck>();
 
-        await AddCommonChecksAsync(checks, ct);
+        await AddCommonChecksAsync(checks, _options.CurrentValue, ct);
 
         return CreateResult(checks);
     }
@@ -160,12 +169,13 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
     /// Adds readiness checks that do not depend on an active HTTP request.
     /// </summary>
     /// <param name="checks">The collection that receives the generated checks.</param>
+    /// <param name="o">The options the checks evaluate.</param>
     /// <param name="ct">Token used to cancel asynchronous checks.</param>
     private async Task AddCommonChecksAsync(
         List<PwaCheck> checks,
+        PwaOptions o,
         CancellationToken ct)
     {
-        var o = _options.CurrentValue;
         var m = o.Manifest;
 
         checks.Add(new PwaCheck

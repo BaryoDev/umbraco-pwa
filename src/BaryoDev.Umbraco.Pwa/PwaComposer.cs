@@ -41,6 +41,7 @@ public class PwaComposer : IComposer
         builder.Services.AddSingleton<PwaReadinessService>();
         builder.Services.AddSingleton<IPwaReadinessService>(sp => sp.GetRequiredService<PwaReadinessService>());
         builder.Services.AddSingleton<IPwaStartupReadinessService>(sp => sp.GetRequiredService<PwaReadinessService>());
+        builder.Services.AddSingleton<PwaSettingsValidator>();
 
         // The named probe client, and no bare AddHttpClient(). An unnamed client would be an
         // ungoverned one, and the readiness probe is the only outbound request this package makes.

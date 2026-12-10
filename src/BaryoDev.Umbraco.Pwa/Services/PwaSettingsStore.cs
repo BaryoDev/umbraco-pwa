@@ -24,6 +24,7 @@ internal sealed class PwaStoredManifest
     public string? BackgroundColor { get; set; }
     public string? Display { get; set; }
     public string? StartUrl { get; set; }
+    public string? Orientation { get; set; }
 }
 
 internal sealed class PwaStoredSettings
@@ -259,6 +260,7 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
                 && !value.Contains('\\')
                 && !PwaAssetGenerator.HasForeignScheme(value),
             PwaManifestField.Display => PwaInstallService.KnownDisplayModes.Contains(value),
+            PwaManifestField.Orientation => PwaAssetGenerator.CleanOrientation(value) is not null,
             PwaManifestField.ThemeColor or PwaManifestField.BackgroundColor => HexColour.IsMatch(value),
             _ => true,
         };
@@ -273,10 +275,11 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         if (IsSane(PwaManifestField.BackgroundColor, stored.BackgroundColor)) target.BackgroundColor = stored.BackgroundColor!;
         if (IsSane(PwaManifestField.Display, stored.Display)) target.Display = stored.Display!;
         if (IsSane(PwaManifestField.StartUrl, stored.StartUrl)) target.StartUrl = stored.StartUrl!;
+        if (IsSane(PwaManifestField.Orientation, stored.Orientation)) target.Orientation = stored.Orientation!;
     }
 }
 
-internal enum PwaManifestField { Name, ShortName, Description, ThemeColor, BackgroundColor, Display, StartUrl }
+internal enum PwaManifestField { Name, ShortName, Description, ThemeColor, BackgroundColor, Display, StartUrl, Orientation }
 
 /// <summary>Makes <c>IOptionsMonitor&lt;PwaOptions&gt;</c> rebuild when fired.</summary>
 internal sealed class PwaOptionsChangeTokenSource : IOptionsChangeTokenSource<PwaOptions>

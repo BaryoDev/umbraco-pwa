@@ -83,6 +83,11 @@ outside it.
 manifest as `scope`, which limits the pages that open inside the installed app. Left unset, browsers
 use the folder of the start url.
 
+`Manifest:Orientation` is optional and unset by default, which leaves `orientation` out of the
+manifest so the device decides. Set it to one of `any`, `natural`, `landscape`, `landscape-primary`,
+`landscape-secondary`, `portrait`, `portrait-primary` or `portrait-secondary` to lock the installed
+app. Any other value is left out of the manifest.
+
 ```jsonc
 "Manifest": {
   "Shortcuts": [
