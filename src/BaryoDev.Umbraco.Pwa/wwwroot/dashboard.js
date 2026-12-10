@@ -816,6 +816,9 @@ class BaryoDevPwaManifest extends HTMLElement {
   #warnings = [];
   #busy = false;
   #confirming = false;
+  #top = null;
+  #status = null;
+  #rest = null;
 
   connectedCallback() {
     if (this.#started) return;
@@ -841,7 +844,10 @@ class BaryoDevPwaManifest extends HTMLElement {
     }
     if (!res.ok) throw new Error(`Request failed (${res.status}).`);
 
-    const view = asObject(await res.json().catch(() => null));
+    const view = await res.json().catch(() => null);
+    if (!view || typeof view !== "object" || Array.isArray(view)) {
+      throw new Error("The server sent a response that could not be read.");
+    }
     const stored = asObject(view.stored);
     this.#revision = Number(view.revision) || 0;
     this.#config = asObject(view.config);
@@ -874,7 +880,7 @@ class BaryoDevPwaManifest extends HTMLElement {
   }
 
   // Runs one request with every button disabled, and puts the page back whatever happens.
-  async #run(work) {
+  async #run(work, restore) {
     if (this.#busy) return;
     this.#capture();
     this.#busy = true;
@@ -890,7 +896,7 @@ class BaryoDevPwaManifest extends HTMLElement {
     } finally {
       this.#busy = false;
       this.#render();
-      this.querySelector(".pwa-m-alert")?.focus();
+      (this.querySelector(".pwa-m-alert") ?? this.querySelector(restore))?.focus();
     }
   }
 
@@ -928,22 +934,29 @@ class BaryoDevPwaManifest extends HTMLElement {
       } else if (res && res.status === 400) {
         const body = asObject(await res.json().catch(() => null));
         const errors = Array.isArray(body.errors) ? body.errors : [];
+        let count = 0;
         for (const e of errors) {
           const field = asText(asObject(e).field);
           const message = asText(asObject(e).message);
+          if (!message.trim()) continue;
+          count++;
           if (MANIFEST_FIELDS.some(([key]) => key === field)) this.#fieldErrors[field] = message;
           else this.#summary.push(message);
         }
-        const count = errors.length || 1;
-        this.#failure = `Not saved. ${count === 1 ? "One field needs" : `${count} fields need`} correcting.`;
+        this.#failure = count
+          ? `Not saved. ${count === 1 ? "One field needs" : `${count} fields need`} correcting.`
+          : asText(body.detail) || asText(body.title) || "Not saved (400)";
       } else if (res && res.status === 409) {
         await this.#reload("Someone else saved first,");
         this.#failure ||=
           "Someone else saved first, so nothing was saved. The stored values are shown again. Review them, then make your change again.";
+      } else if (res && res.status === 503) {
+        const body = asObject(await res.json().catch(() => null));
+        this.#failure = asText(body.detail) || asText(body.title) || this.#fail(res, "save");
       } else {
         this.#failure = this.#fail(res, "save");
       }
-    });
+    }, "#pwa-m-save");
   }
 
   #reset() {
@@ -955,7 +968,7 @@ class BaryoDevPwaManifest extends HTMLElement {
       } else {
         this.#failure = this.#fail(res, "reset");
       }
-    });
+    }, "#pwa-m-reset");
   }
 
   #ask(confirming) {
@@ -988,16 +1001,14 @@ class BaryoDevPwaManifest extends HTMLElement {
     const config = asText(this.#config[key]);
     const error = this.#fieldErrors[key];
     const id = `pwa-m-${key}`;
-    const described = error ? ` aria-describedby="${id}-error"` : "";
-    const invalid = error ? " aria-invalid=\"true\"" : "";
     const placeholder = escapeHtml(config);
     let control;
     if (kind === "textarea") {
-      control = `<uui-textarea id="${id}" label="${label}" placeholder="${placeholder}"${described}${invalid}></uui-textarea>`;
+      control = `<uui-textarea id="${id}" label="${label}" placeholder="${placeholder}"></uui-textarea>`;
     } else if (kind === "select") {
-      control = `<uui-select id="${id}" label="${label}"${described}${invalid}></uui-select>`;
+      control = `<uui-select id="${id}" label="${label}"></uui-select>`;
     } else {
-      control = `<uui-input id="${id}" label="${label}" placeholder="${placeholder}"${described}${invalid}></uui-input>`;
+      control = `<uui-input id="${id}" label="${label}" placeholder="${placeholder}"></uui-input>`;
     }
     const swatch = kind === "color" ? `<span class="pwa-m-swatch" aria-hidden="true"></span>` : "";
     return `
@@ -1011,6 +1022,26 @@ class BaryoDevPwaManifest extends HTMLElement {
         <div class="pwa-m-control">${control}${swatch}</div>
         ${error ? `<div class="pwa-m-error" id="${id}-error">${escapeHtml(error)}</div>` : ""}
       </div>`;
+  }
+
+  // aria-describedby cannot cross a shadow root, so a reachable inner control gets the message as
+  // its description; otherwise the host carries the reference to the visible message.
+  async #announce(el, key) {
+    const message = this.#fieldErrors[key];
+    if (!message) return;
+    try {
+      await el.updateComplete;
+    } catch {
+      // fall through to whatever is reachable
+    }
+    const inner = el.shadowRoot?.querySelector("input, textarea, select");
+    if (inner) {
+      inner.setAttribute("aria-invalid", "true");
+      inner.setAttribute("aria-description", message);
+    } else {
+      el.setAttribute("aria-invalid", "true");
+      el.setAttribute("aria-describedby", `pwa-m-${key}-error`);
+    }
   }
 
   #fillControls() {
@@ -1027,6 +1058,8 @@ class BaryoDevPwaManifest extends HTMLElement {
         ];
       }
       el.value = this.#draft[key] ?? "";
+      el.disabled = this.#busy;
+      this.#announce(el, key);
       for (const type of ["input", "change"]) el.addEventListener(type, () => this.#mark(key));
       this.#mark(key);
 
@@ -1038,7 +1071,9 @@ class BaryoDevPwaManifest extends HTMLElement {
     }
   }
 
-  #render() {
+  // The frame is built once so the status node survives every render and its text changes are announced.
+  #frame() {
+    if (this.#top) return;
     const style = `<style>
       .pwa-m-section { margin-top: var(--uui-size-space-2, 6px); }
       .pwa-m-fields { display: grid; gap: var(--uui-size-space-4, 12px); max-width: 640px; }
@@ -1054,12 +1089,22 @@ class BaryoDevPwaManifest extends HTMLElement {
       .pwa-m-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
         margin-top: var(--uui-size-space-5, 16px); }
     </style>`;
+    this.innerHTML = `${style}<div class="pwa-m-section"><uui-box headline="Manifest">
+      <div class="pwa-m-top"></div><div role="status"></div><div class="pwa-m-rest"></div>
+    </uui-box></div>`;
+    this.#top = this.querySelector(".pwa-m-top");
+    this.#status = this.querySelector("[role=status]");
+    this.#rest = this.querySelector(".pwa-m-rest");
+  }
 
-    let body;
+  #render() {
+    this.#frame();
+    let top = "";
+    let rest = "";
     if (this.#state === "loading") {
-      body = `<uui-loader-bar></uui-loader-bar>`;
+      top = `<uui-loader-bar></uui-loader-bar>`;
     } else if (this.#state === "error") {
-      body = `<p class="pwa-m-error">${escapeHtml(this.#error)}</p>
+      top = `<p class="pwa-m-error">${escapeHtml(this.#error)}</p>
         <uui-button id="pwa-m-retry" look="secondary" label="Try again">Try again</uui-button>`;
     } else {
       const alert = this.#failure || this.#summary.length
@@ -1082,10 +1127,10 @@ class BaryoDevPwaManifest extends HTMLElement {
             <uui-button id="pwa-m-reset-no" look="secondary" label="Cancel" ${disabled}>Cancel</uui-button>
           </span>`
         : `<uui-button id="pwa-m-reset" look="secondary" label="Reset all to appsettings" ${disabled}>Reset all to appsettings</uui-button>`;
-      body = `
+      top = `
         <p class="pwa-m-hint">Fields you fill in here replace the appsettings value. Fields left blank keep using appsettings.</p>
-        ${alert}
-        <div role="status">${escapeHtml(this.#notice)}</div>
+        ${alert}`;
+      rest = `
         ${warnings}
         <div class="pwa-m-fields">${MANIFEST_FIELDS.map((f) => this.#field(f)).join("")}</div>
         <div class="pwa-m-actions">
@@ -1094,7 +1139,9 @@ class BaryoDevPwaManifest extends HTMLElement {
         </div>`;
     }
 
-    this.innerHTML = `${style}<div class="pwa-m-section"><uui-box headline="Manifest">${body}</uui-box></div>`;
+    this.#top.innerHTML = top;
+    this.#rest.innerHTML = rest;
+    this.#status.textContent = this.#state === "ready" ? this.#notice : "";
 
     this.querySelector("#pwa-m-retry")?.addEventListener("click", () => this.#load());
     if (this.#state !== "ready") return;

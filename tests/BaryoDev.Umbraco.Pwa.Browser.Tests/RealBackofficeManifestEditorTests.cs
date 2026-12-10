@@ -45,8 +45,25 @@ public class RealBackofficeManifestEditorTests
         var original = await ManifestNameAsync(page);
         var renamed = "Renamed by browser test";
 
+        Exception? failure = null;
         try
         {
+            var startField = manifest.Locator("uui-input#pwa-m-startUrl");
+            var startInner = startField.Locator("input");
+            await startInner.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = Wait });
+            await startInner.FillAsync("https://example.com");
+            await save.ClickAsync();
+
+            var refused = manifest.Locator("[data-field=startUrl] .pwa-m-error");
+            await refused.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = Wait });
+            var message = (await refused.InnerTextAsync()).Trim();
+            message.ShouldNotBeEmpty();
+            await Assertions.Expect(startInner).ToHaveAttributeAsync("aria-invalid", "true", new() { Timeout = Wait });
+            await Assertions.Expect(startInner).ToHaveAttributeAsync("aria-description", message, new() { Timeout = Wait });
+            await Assertions.Expect(manifest.Locator("#pwa-m-save:not([disabled])")).ToBeVisibleAsync(new() { Timeout = Wait });
+
+            await startInner.FillAsync("");
+
             var inner = nameField.Locator("input");
             await inner.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = Wait });
             await inner.FillAsync(renamed);
@@ -68,10 +85,22 @@ public class RealBackofficeManifestEditorTests
                 });
             }
         }
+        catch (Exception ex)
+        {
+            failure = ex;
+            throw;
+        }
         finally
         {
-            await ResetAsync(page, manifest);
-            (await ManifestNameAsync(page)).ShouldBe(original);
+            try
+            {
+                await ResetAsync(page, manifest);
+                (await ManifestNameAsync(page)).ShouldBe(original);
+            }
+            catch (Exception cleanup) when (failure is not null)
+            {
+                Console.Error.WriteLine($"Cleanup also failed: {cleanup}");
+            }
         }
     }
 
@@ -80,6 +109,8 @@ public class RealBackofficeManifestEditorTests
         var reset = manifest.Locator("#pwa-m-reset");
         if (await reset.CountAsync() > 0)
         {
+            await manifest.Locator("#pwa-m-reset:not([disabled])")
+                .WaitForAsync(new() { State = WaitForSelectorState.Attached, Timeout = Wait });
             await reset.ClickAsync(new() { Timeout = Wait });
             await manifest.Locator("#pwa-m-reset-yes").ClickAsync(new() { Timeout = Wait });
             await manifest.Locator("[role=status]:has-text('Reset.')")
@@ -88,18 +119,20 @@ public class RealBackofficeManifestEditorTests
         }
 
         // The editor never rendered: the page's own token is the only way left to clean up.
-        await page.EvaluateAsync(@"async () => {
+        var status = await page.EvaluateAsync<int>(@"async () => {
             const { UmbContextConsumer } = await import('@umbraco-cms/backoffice/context-api');
             const { UMB_AUTH_CONTEXT } = await import('@umbraco-cms/backoffice/auth');
             const consumer = new UmbContextConsumer(document.body, UMB_AUTH_CONTEXT);
             const auth = consumer.asPromise();
             consumer.request();
             const token = await (await auth).getLatestToken();
-            await fetch('/umbraco/management/api/v1/baryodev/pwa/settings', {
+            const res = await fetch('/umbraco/management/api/v1/baryodev/pwa/settings', {
                 method: 'DELETE',
                 headers: { Authorization: 'Bearer ' + token },
             });
+            return res.status;
         }");
+        status.ShouldBeInRange(200, 299);
     }
 
     private static async Task<string?> ManifestNameAsync(IPage page)

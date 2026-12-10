@@ -254,14 +254,287 @@ public class ManifestEditorTests
         (await page.Locator("#pwa-m-save").GetAttributeAsync("disabled")).ShouldBeNull();
     }
 
+    [Fact]
+    public async Task Typing_marks_the_field_edited_and_shows_use_appsettings_for_that_field_only()
+    {
+        var api = new SettingsApi();
+        var page = await Open(api);
+
+        (await page.Locator("[data-field=shortName] .pwa-m-use").IsVisibleAsync()).ShouldBeFalse();
+        await Type(page, "shortName", "Typed short");
+
+        (await page.Locator("[data-field=shortName] .pwa-m-tag").InnerTextAsync()).ShouldBe("edited");
+        (await page.Locator("[data-field=shortName] .pwa-m-use").IsVisibleAsync()).ShouldBeTrue();
+        (await page.Locator("[data-field=name] .pwa-m-tag").InnerTextAsync()).ShouldBe("from appsettings");
+        (await page.Locator("[data-field=name] .pwa-m-use").IsVisibleAsync()).ShouldBeFalse();
+
+        await Type(page, "shortName", "   ");
+        (await page.Locator("[data-field=shortName] .pwa-m-tag").InnerTextAsync()).ShouldBe("from appsettings");
+        (await page.Locator("[data-field=shortName] .pwa-m-use").IsVisibleAsync()).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task The_swatch_follows_a_valid_colour_and_ignores_a_hostile_value()
+    {
+        var api = new SettingsApi();
+        var page = await Open(api);
+
+        (await SwatchOf(page, "themeColor")).ShouldBe("rgb(17, 34, 51)");
+
+        await Type(page, "themeColor", "#ff0000");
+        (await SwatchOf(page, "themeColor")).ShouldBe("rgb(255, 0, 0)");
+
+        await Type(page, "themeColor", "red;x");
+        (await SwatchOf(page, "themeColor")).ShouldBe("rgba(0, 0, 0, 0)");
+        (await page.Locator("[data-field=themeColor] .pwa-m-swatch").GetAttributeAsync("style"))
+            .ShouldNotContain("x");
+    }
+
+    [Fact]
+    public async Task The_display_select_offers_appsettings_and_every_display_mode()
+    {
+        var api = new SettingsApi();
+        var page = await Open(api);
+
+        var values = await page.EvalOnSelectorAsync<string[]>("#pwa-m-display", "e => e.options.map(o => o.value)");
+        values.ShouldBe(new[] { "", "standalone", "minimal-ui", "fullscreen", "browser" });
+        var first = await page.EvalOnSelectorAsync<string>("#pwa-m-display", "e => e.options[0].name");
+        first.ShouldBe("Use appsettings");
+    }
+
+    [Fact]
+    public async Task An_appsettings_name_with_a_double_quote_appears_intact_as_the_placeholder()
+    {
+        var api = new SettingsApi();
+        api.Config["name"] = "a\"b'c<d";
+        var page = await Open(api);
+
+        (await page.Locator("#pwa-m-name").GetAttributeAsync("placeholder")).ShouldBe("a\"b'c<d");
+        (await page.Locator("#pwa-m-shortName").GetAttributeAsync("placeholder")).ShouldBe("Config short");
+    }
+
+    [Fact]
+    public async Task A_400_that_is_a_framework_problem_shows_its_detail()
+    {
+        var api = new SettingsApi();
+        api.Put = _ => (400, new { title = "Bad Request", detail = "The request body is not valid JSON." });
+        var page = await Open(api);
+
+        await page.Locator("#pwa-m-save").ClickAsync();
+
+        var alert = page.Locator("[role=alert]");
+        await alert.WaitForAsync();
+        (await alert.InnerTextAsync()).ShouldBe("The request body is not valid JSON.");
+        (await page.Locator(".pwa-m-error").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_400_with_an_errors_object_or_empty_messages_says_not_saved_with_the_status()
+    {
+        var api = new SettingsApi();
+        api.Put = _ => (400, new { errors = new { name = new[] { "Too long." } } });
+        var page = await Open(api);
+
+        await page.Locator("#pwa-m-save").ClickAsync();
+        var alert = page.Locator("[role=alert]");
+        await alert.WaitForAsync();
+        (await alert.InnerTextAsync()).ShouldBe("Not saved (400)");
+
+        api.Put = _ => (400, new { errors = new[] { new { field = "name", message = "" } } });
+        await page.Locator("#pwa-m-save").ClickAsync();
+        await api.WaitForCalls("PUT", 2);
+        await alert.WaitForAsync();
+        (await alert.InnerTextAsync()).ShouldBe("Not saved (400)");
+        (await alert.InnerTextAsync()).ShouldNotContain("correcting");
+        (await page.Locator(".pwa-m-error").CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_503_shows_its_detail()
+    {
+        var api = new SettingsApi();
+        api.Put = _ => (503, new { title = "Unavailable", detail = "Settings cannot be saved right now." });
+        var page = await Open(api);
+
+        await page.Locator("#pwa-m-save").ClickAsync();
+
+        var alert = page.Locator("[role=alert]");
+        await alert.WaitForAsync();
+        (await alert.InnerTextAsync()).ShouldBe("Settings cannot be saved right now.");
+    }
+
+    [Fact]
+    public async Task A_401_on_save_says_access_is_missing_and_loses_nothing_typed()
+    {
+        var api = new SettingsApi();
+        api.Put = _ => (401, new { });
+        var page = await Open(api);
+
+        await Type(page, "description", "Typed description");
+        await page.Locator("#pwa-m-save").ClickAsync();
+
+        var alert = page.Locator("[role=alert]");
+        await alert.WaitForAsync();
+        (await alert.InnerTextAsync()).ShouldContain("do not have access");
+        (await ValueOf(page, "description")).ShouldBe("Typed description");
+        (await page.Locator("#pwa-m-save").GetAttributeAsync("disabled")).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_network_failure_on_save_shows_a_message_and_loses_nothing_typed()
+    {
+        var api = new SettingsApi { AbortPut = true };
+        var page = await Open(api);
+
+        await Type(page, "description", "Typed description");
+        await page.Locator("#pwa-m-save").ClickAsync();
+
+        var alert = page.Locator("[role=alert]");
+        await alert.WaitForAsync();
+        (await alert.InnerTextAsync()).ShouldContain("Could not reach the server");
+        (await ValueOf(page, "description")).ShouldBe("Typed description");
+        (await page.Locator("#pwa-m-save").GetAttributeAsync("disabled")).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_failed_reset_shows_a_message_and_keeps_the_stored_values()
+    {
+        var api = new SettingsApi();
+        api.Stored["name"] = "Stored name";
+        api.Delete = () => (500, new { });
+        var page = await Open(api);
+
+        await page.Locator("#pwa-m-reset").ClickAsync();
+        await page.Locator("#pwa-m-reset-yes").ClickAsync();
+
+        var alert = page.Locator("[role=alert]");
+        await alert.WaitForAsync();
+        (await alert.InnerTextAsync()).ShouldContain("reset (500)");
+        (await ValueOf(page, "name")).ShouldBe("Stored name");
+        (await page.Locator("[role=status]").InnerTextAsync()).ShouldBe("");
+    }
+
+    [Fact]
+    public async Task A_failed_reload_after_a_409_says_the_form_could_not_be_refreshed()
+    {
+        var api = new SettingsApi();
+        api.Put = _ =>
+        {
+            api.Get = () => (500, new { });
+            return (409, new { revision = 9 });
+        };
+        var page = await Open(api);
+
+        await Type(page, "name", "My name");
+        await page.Locator("#pwa-m-save").ClickAsync();
+
+        var alert = page.Locator("[role=alert]");
+        await alert.WaitForAsync();
+        (await alert.InnerTextAsync()).ShouldContain("Someone else saved first, but the form could not be refreshed");
+        (await alert.InnerTextAsync()).ShouldNotContain("nothing was saved");
+    }
+
+    [Fact]
+    public async Task Cancel_on_the_reset_confirmation_sends_nothing()
+    {
+        var api = new SettingsApi();
+        api.Stored["name"] = "Stored name";
+        var page = await Open(api);
+
+        await page.Locator("#pwa-m-reset").ClickAsync();
+        await page.Locator("#pwa-m-reset-no").ClickAsync();
+        await page.Locator("#pwa-m-reset").WaitForAsync();
+
+        api.Calls.Count(c => c.Method != "GET").ShouldBe(0);
+        (await ValueOf(page, "name")).ShouldBe("Stored name");
+    }
+
+    [Fact]
+    public async Task A_200_on_load_that_is_not_an_object_is_a_load_error_not_an_empty_form()
+    {
+        var api = new SettingsApi { Get = () => (200, "not an object") };
+        var page = await Open(api, "#pwa-m-retry");
+
+        (await page.Locator("#pwa-m-save").CountAsync()).ShouldBe(0);
+        (await page.Locator("baryodev-pwa-manifest .pwa-m-error").InnerTextAsync()).ShouldContain("could not be read");
+    }
+
+    [Fact]
+    public async Task Inputs_are_disabled_while_a_save_is_in_flight_and_enabled_again_after()
+    {
+        var gate = new TaskCompletionSource();
+        var api = new SettingsApi { PutGate = gate.Task };
+        var page = await Open(api);
+
+        await page.Locator("#pwa-m-save").ClickAsync();
+        await api.WaitForCalls("PUT", 1);
+        await page.Locator("#pwa-m-save[disabled]").WaitForAsync(new() { State = WaitForSelectorState.Attached });
+
+        foreach (var key in new[] { "name", "description", "display", "themeColor" })
+        {
+            (await page.EvalOnSelectorAsync<bool>($"#pwa-m-{key}", "e => e.disabled")).ShouldBeTrue(key);
+        }
+
+        gate.SetResult();
+        await page.Locator("[role=status]").Filter(new() { HasTextString = "Saved." }).WaitForAsync();
+        (await page.EvalOnSelectorAsync<bool>("#pwa-m-name", "e => e.disabled")).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task The_status_node_persists_and_focus_returns_to_save_after_success_or_to_the_alert_after_failure()
+    {
+        var api = new SettingsApi();
+        var page = await Open(api);
+        await page.EvaluateAsync("() => { window.__status = document.querySelector('[role=status]'); }");
+
+        await page.Locator("#pwa-m-save").ClickAsync();
+        await page.Locator("[role=status]").Filter(new() { HasTextString = "Saved." }).WaitForAsync();
+
+        (await page.EvaluateAsync<bool>("() => window.__status === document.querySelector('[role=status]') && window.__status.isConnected"))
+            .ShouldBeTrue();
+        (await page.EvaluateAsync<string>("() => document.activeElement && document.activeElement.id")).ShouldBe("pwa-m-save");
+
+        api.Put = _ => (500, new { });
+        await page.Locator("#pwa-m-save").ClickAsync();
+        await page.Locator("[role=alert]").WaitForAsync();
+        (await page.EvaluateAsync<bool>("() => document.activeElement.classList.contains('pwa-m-alert')")).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_refused_field_carries_its_error_on_the_host_when_no_inner_control_is_reachable()
+    {
+        var api = new SettingsApi();
+        api.Put = _ => (400, new { errors = new[] { new { field = "startUrl", message = "Start URL must stay on this site." } } });
+        var page = await Open(api);
+
+        await page.Locator("#pwa-m-save").ClickAsync();
+        await page.Locator("[data-field=startUrl] .pwa-m-error").WaitForAsync();
+
+        var field = page.Locator("#pwa-m-startUrl");
+        await Assertions.Expect(field).ToHaveAttributeAsync("aria-invalid", "true");
+        await Assertions.Expect(field).ToHaveAttributeAsync("aria-describedby", "pwa-m-startUrl-error");
+    }
+
     // The preview has no real uui-* elements, so a field is a plain element whose value is a property.
+    // The events are dispatched so the editor's own listeners run, as they do for a person typing.
     private static Task Type(IPage page, string key, string value) =>
-        page.EvaluateAsync("([k, v]) => { document.querySelector('#pwa-m-' + k).value = v; }", new[] { key, value });
+        page.EvaluateAsync(
+            @"([k, v]) => {
+                const el = document.querySelector('#pwa-m-' + k);
+                el.value = v;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            }",
+            new[] { key, value });
 
     private static Task<string> ValueOf(IPage page, string key) =>
         page.EvalOnSelectorAsync<string>($"#pwa-m-{key}", "e => e.value");
 
-    private async Task<IPage> Open(SettingsApi api)
+    private static Task<string> SwatchOf(IPage page, string key) =>
+        page.EvalOnSelectorAsync<string>(
+            $"[data-field={key}] .pwa-m-swatch", "e => getComputedStyle(e).backgroundColor");
+
+    private async Task<IPage> Open(SettingsApi api, string ready = "#pwa-m-save")
     {
         var page = await _site.NewPageAsync();
         await page.RouteAsync("**/manifest-editor-test.html", route => route.FulfillAsync(new()
@@ -271,7 +544,7 @@ public class ManifestEditorTests
         }));
         await page.RouteAsync("**/umbraco/management/api/v1/baryodev/pwa/**", route => api.Handle(route));
         await page.GotoAsync("/manifest-editor-test.html");
-        await page.Locator("#pwa-m-save").WaitForAsync(new() { State = WaitForSelectorState.Attached });
+        await page.Locator(ready).WaitForAsync(new() { State = WaitForSelectorState.Attached });
         return page;
     }
 
@@ -283,6 +556,9 @@ public class ManifestEditorTests
         public Dictionary<string, string?> Stored { get; } = new();
         public Func<IRequest, (int Status, object Body)>? Put { get; set; }
         public Task? PutGate { get; init; }
+        public bool AbortPut { get; init; }
+        public Func<(int Status, object Body)>? Get { get; set; }
+        public Func<(int Status, object Body)>? Delete { get; set; }
 
         public Dictionary<string, string?> Config { get; } = new()
         {
@@ -310,6 +586,13 @@ public class ManifestEditorTests
 
             if (request.Method == "GET")
             {
+                if (Get is not null)
+                {
+                    var (getStatus, getBody) = Get();
+                    await Fulfill(route, getStatus, getBody);
+                    return;
+                }
+
                 object view;
                 lock (_gate)
                 {
@@ -327,6 +610,12 @@ public class ManifestEditorTests
             else if (request.Method == "PUT")
             {
                 if (PutGate is not null) await PutGate;
+                if (AbortPut)
+                {
+                    await route.AbortAsync();
+                    return;
+                }
+
                 if (Put is not null)
                 {
                     var (status, body) = Put(request);
@@ -350,6 +639,13 @@ public class ManifestEditorTests
             }
             else
             {
+                if (Delete is not null)
+                {
+                    var (status, body) = Delete();
+                    await Fulfill(route, status, body);
+                    return;
+                }
+
                 lock (_gate)
                 {
                     Stored.Clear();
