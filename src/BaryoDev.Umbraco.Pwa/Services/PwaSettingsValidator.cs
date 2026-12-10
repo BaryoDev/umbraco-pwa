@@ -1,5 +1,4 @@
 using BaryoDev.Umbraco.Pwa.Models;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 
 namespace BaryoDev.Umbraco.Pwa.Services;
@@ -12,22 +11,25 @@ internal sealed record PwaSettingsValidation(List<PwaSettingsError> Errors, List
 internal sealed class PwaSettingsValidator
 {
     private readonly IOptionsMonitor<PwaOptions> _current;
-    private readonly IConfiguration _configuration;
+    private readonly PwaConfiguredManifest _configured;
     private readonly PwaReadinessService _readiness;
 
     public PwaSettingsValidator(
         IOptionsMonitor<PwaOptions> current,
-        IConfiguration configuration,
+        PwaConfiguredManifest configured,
         PwaReadinessService readiness)
     {
         _current = current;
-        _configuration = configuration;
+        _configured = configured;
         _readiness = readiness;
     }
 
-    /// <summary>The options appsettings alone produce, without the stored overlay.</summary>
-    public PwaOptions Configured() =>
-        _configuration.GetSection(PwaOptions.SectionName).Get<PwaOptions>() ?? new PwaOptions();
+    /// <summary>The manifest fields from every source except the stored overlay.</summary>
+    public PwaStoredManifest Configured()
+    {
+        _ = _current.CurrentValue;
+        return _configured.Values;
+    }
 
     /// <summary>
     /// Field rules, then the three readiness checks an editor can change, before and after. Only
@@ -39,10 +41,12 @@ internal sealed class PwaSettingsValidator
         var warnings = new List<string>();
         if (errors.Count > 0) return new PwaSettingsValidation(errors, warnings);
 
-        var next = Configured();
+        var before = _readiness.EditableChecks(_current.CurrentValue);
+
+        var next = new PwaOptions();
+        _configured.CopyTo(next.Manifest);
         PwaSettingsOverlay.Apply(next.Manifest, candidate);
 
-        var before = _readiness.EditableChecks(_current.CurrentValue);
         var after = _readiness.EditableChecks(next);
 
         foreach (var (field, check) in after.Where(a => !a.Check.Passed))

@@ -30,6 +30,7 @@ public class PwaComposer : IComposer
         builder.Services.AddSingleton<PwaOptionsChangeTokenSource>();
         builder.Services.AddSingleton<IOptionsChangeTokenSource<PwaOptions>>(
             sp => sp.GetRequiredService<PwaOptionsChangeTokenSource>());
+        builder.Services.AddSingleton<PwaConfiguredManifest>();
         builder.Services.AddSingleton<IPwaSettingsStore, PwaSettingsStore>();
         builder.Services.AddSingleton<IPostConfigureOptions<PwaOptions>, PwaSettingsOverlay>();
         builder.CacheRefreshers().Add<PwaSettingsCacheRefresher>();
