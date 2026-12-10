@@ -178,6 +178,36 @@ public class ContentChangesEndpointTests
     }
 
     [Fact]
+    public async Task A_page_moved_under_a_protected_parent_after_its_publish_is_no_longer_listed_but_a_public_page_is()
+    {
+        var mark = (await _site.ChangesAsync()).Mark;
+        await Tick();
+        var open = _site.Publish();
+        var secret = _site.Publish();
+        var moved = _site.Publish();
+        var movedChild = _site.Publish(parent: moved);
+
+        var entry = new PublicAccessEntry(
+            secret,
+            open,
+            open,
+            [new PublicAccessRule { RuleType = Constants.Conventions.PublicAccess.MemberRoleRuleType, RuleValue = "pwa-members" }]);
+        _site.Resolve<IPublicAccessService>().Save(entry).Success.ShouldBeTrue();
+
+        var before = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(moved));
+        before.Urls.ShouldContain(ContentSyncFixture.UrlOf(open));
+
+        _site.Resolve<IContentService>().Move(moved, secret.Id).Success.ShouldBeTrue();
+
+        var answer = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(open));
+
+        _site.HasRow(moved.Key).ShouldBeTrue();
+        _site.HasRow(movedChild.Key).ShouldBeTrue();
+        answer.Urls.ShouldNotContain(u => u.Contains(moved.Name!));
+        answer.Urls.ShouldNotContain(u => u.Contains(movedChild.Name!));
+    }
+
+    [Fact]
     public async Task A_page_with_no_url_or_no_template_is_left_out_and_a_public_page_is_listed()
     {
         var mark = (await _site.ChangesAsync()).Mark;
@@ -299,7 +329,7 @@ public class ContentChangesEndpointTests
     }
 
     [Fact]
-    public void The_table_holds_a_node_key_and_a_time_and_nothing_else()
+    public void The_table_holds_a_node_key_a_time_a_path_and_a_template_flag_and_nothing_else()
     {
         using var scope = _site.Resolve<IScopeProvider>().CreateScope(autoComplete: true);
 
@@ -308,7 +338,7 @@ public class ContentChangesEndpointTests
             .Select(r => (string)r.name)
             .ToList();
 
-        columns.ShouldBe(["id", "nodeKey", "publishedAt"]);
+        columns.ShouldBe(["id", "nodeKey", "publishedAt", "path", "hasTemplate"]);
     }
 
     private PwaContentChangeHandler Handler(bool enabled) =>
@@ -320,7 +350,7 @@ public class ContentChangesEndpointTests
     private void InsertRow(Guid key, DateTime publishedAt)
     {
         using var scope = _site.Resolve<IScopeProvider>().CreateScope();
-        scope.Database.Insert(new PwaContentChangeDto { NodeKey = key, PublishedAt = publishedAt });
+        scope.Database.Insert(new PwaContentChangeDto { NodeKey = key, PublishedAt = publishedAt, Path = "-1," + key });
         scope.Complete();
     }
 

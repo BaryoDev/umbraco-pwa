@@ -18,9 +18,9 @@ namespace BaryoDev.Umbraco.Pwa.Controllers;
 /// </summary>
 /// <remarks>
 /// Reads the table the publish handler keeps, never the content tree, so an anonymous request
-/// costs a bounded query. Every candidate is then checked as it is now, because the table is a
-/// hint and the page may since have been unpublished, trashed, protected or moved: a page is
-/// listed only if an anonymous visitor could open it. The response carries no publish times.
+/// costs a bounded query. The row carries the path and template flag, and exists only while the
+/// page is published and not trashed. Every candidate is then checked as it is now for protection
+/// and for a URL that leads back to it: a page is listed only if an anonymous visitor could open it. The response carries no publish times.
 /// </remarks>
 [ApiController]
 [AllowAnonymous]
@@ -39,7 +39,6 @@ public class PwaChangesController : ControllerBase
     private readonly IOptionsMonitor<PwaOptions> _options;
     private readonly IOptionsMonitor<RequestHandlerSettings> _requestHandler;
     private readonly IScopeProvider _scopeProvider;
-    private readonly IContentService _contentService;
     private readonly IPublicAccessService _publicAccess;
     private readonly IDocumentUrlService _documentUrls;
     private readonly ILanguageService _languages;
@@ -48,7 +47,6 @@ public class PwaChangesController : ControllerBase
         IOptionsMonitor<PwaOptions> options,
         IOptionsMonitor<RequestHandlerSettings> requestHandler,
         IScopeProvider scopeProvider,
-        IContentService contentService,
         IPublicAccessService publicAccess,
         IDocumentUrlService documentUrls,
         ILanguageService languages)
@@ -56,7 +54,6 @@ public class PwaChangesController : ControllerBase
         _options = options;
         _requestHandler = requestHandler;
         _scopeProvider = scopeProvider;
-        _contentService = contentService;
         _publicAccess = publicAccess;
         _documentUrls = documentUrls;
         _languages = languages;
@@ -89,9 +86,9 @@ public class PwaChangesController : ControllerBase
                 var culture = await _languages.GetDefaultIsoCodeAsync();
                 var skip = SkipPrefixes();
 
-                foreach (var key in candidates)
+                foreach (var row in candidates)
                 {
-                    var url = Listable(key, culture, skip);
+                    var url = Listable(row, culture, skip);
                     if (url is null) continue;
 
                     if (urls.Count == max)
@@ -134,7 +131,7 @@ public class PwaChangesController : ControllerBase
         return true;
     }
 
-    private List<Guid> Candidates(DateTime floor)
+    private List<PwaContentChangeDto> Candidates(DateTime floor)
     {
         using var scope = _scopeProvider.CreateScope(autoComplete: true);
 
@@ -145,7 +142,6 @@ public class PwaChangesController : ControllerBase
             .OrderByDescending<PwaContentChangeDto>(x => x.PublishedAt);
 
         return scope.Database.SkipTake<PwaContentChangeDto>(0, CandidateLimit, sql)
-            .Select(r => r.NodeKey)
             .ToList();
     }
 
@@ -160,16 +156,15 @@ public class PwaChangesController : ControllerBase
     }
 
     /// <summary>The path an anonymous visitor can open for this node, or null when there is none.</summary>
-    private string? Listable(Guid key, string? culture, string[] skip)
+    private string? Listable(PwaContentChangeDto row, string? culture, string[] skip)
     {
-        var content = _contentService.GetById(key);
+        var key = row.NodeKey;
 
-        if (content is null || !content.Published || content.Trashed) return null;
-        if (content.TemplateId is null or 0) return null;
+        if (!row.HasTemplate) return null;
 
         // The content path (-1,1055,1060), not a URL: a URL yields no node ids and the lookup
         // silently never matches. IsProtected also covers a protected ancestor.
-        if (_publicAccess.IsProtected(content.Path).Success) return null;
+        if (_publicAccess.IsProtected(row.Path).Success) return null;
 
         var route = _documentUrls.GetLegacyRouteFormat(key, culture, false);
 
