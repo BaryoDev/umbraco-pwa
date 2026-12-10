@@ -30,6 +30,7 @@ public class PwaComposer : IComposer
         builder.Services.AddSingleton<PwaOptionsChangeTokenSource>();
         builder.Services.AddSingleton<IOptionsChangeTokenSource<PwaOptions>>(
             sp => sp.GetRequiredService<PwaOptionsChangeTokenSource>());
+        builder.Services.AddSingleton<PwaConfiguredManifest>();
         builder.Services.AddSingleton<IPwaSettingsStore, PwaSettingsStore>();
         builder.Services.AddSingleton<IPostConfigureOptions<PwaOptions>, PwaSettingsOverlay>();
         builder.CacheRefreshers().Add<PwaSettingsCacheRefresher>();
@@ -41,6 +42,7 @@ public class PwaComposer : IComposer
         builder.Services.AddSingleton<PwaReadinessService>();
         builder.Services.AddSingleton<IPwaReadinessService>(sp => sp.GetRequiredService<PwaReadinessService>());
         builder.Services.AddSingleton<IPwaStartupReadinessService>(sp => sp.GetRequiredService<PwaReadinessService>());
+        builder.Services.AddSingleton<PwaSettingsValidator>();
 
         // The named probe client, and no bare AddHttpClient(). An unnamed client would be an
         // ungoverned one, and the readiness probe is the only outbound request this package makes.

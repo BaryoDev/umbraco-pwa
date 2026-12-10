@@ -71,6 +71,31 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
         [Microsoft.AspNetCore.Mvc.ServiceFilter(typeof(BaryoDev.Umbraco.Pwa.Controllers.PwaReportRateLimitFilter))]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Report([Microsoft.AspNetCore.Mvc.FromBody] BaryoDev.Umbraco.Pwa.Models.PwaReportRequest report, System.Threading.CancellationToken cancellationToken) { }
     }
+    [Asp.Versioning.ApiVersion("1.0")]
+    [Microsoft.AspNetCore.Authorization.Authorize(Policy="SectionAccessSettings")]
+    [Microsoft.AspNetCore.Mvc.ApiExplorerSettings(GroupName="PWA")]
+    [Umbraco.Cms.Api.Management.Routing.VersionedApiBackOfficeRoute("baryodev/pwa")]
+    public class PwaSettingsController : Umbraco.Cms.Api.Management.Controllers.ManagementApiControllerBase
+    {
+        public PwaSettingsController(System.IServiceProvider services) { }
+        [Asp.Versioning.MapToApiVersion("1.0")]
+        [Microsoft.AspNetCore.Mvc.HttpDelete("settings")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsRevision), 200)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), 503)]
+        public Microsoft.AspNetCore.Mvc.IActionResult Delete() { }
+        [Asp.Versioning.MapToApiVersion("1.0")]
+        [Microsoft.AspNetCore.Mvc.HttpGet("settings")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsView), 200)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), 503)]
+        public Microsoft.AspNetCore.Mvc.IActionResult Get() { }
+        [Asp.Versioning.MapToApiVersion("1.0")]
+        [Microsoft.AspNetCore.Mvc.HttpPut("settings")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsErrors), 400)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsRevision), 409)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(BaryoDev.Umbraco.Pwa.Models.PwaSettingsSaveResult), 200)]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), 503)]
+        public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Put([Microsoft.AspNetCore.Mvc.FromBody] BaryoDev.Umbraco.Pwa.Models.PwaSettingsSaveRequest request, System.Threading.CancellationToken cancellationToken) { }
+    }
 }
 namespace BaryoDev.Umbraco.Pwa.Models
 {
@@ -136,6 +161,18 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public int Count { get; set; }
         public System.DateOnly WeekStart { get; set; }
     }
+    public class PwaManifestSettings
+    {
+        public PwaManifestSettings() { }
+        public string? BackgroundColor { get; set; }
+        public string? Description { get; set; }
+        public string? Display { get; set; }
+        public string? Name { get; set; }
+        public string? Orientation { get; set; }
+        public string? ShortName { get; set; }
+        public string? StartUrl { get; set; }
+        public string? ThemeColor { get; set; }
+    }
     public class PwaOfflinePlatform
     {
         public PwaOfflinePlatform() { }
@@ -194,6 +231,42 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public int Eligible { get; set; }
         public int Retained { get; set; }
     }
+    public class PwaSettingsError
+    {
+        public PwaSettingsError() { }
+        public string Field { get; set; }
+        public string Message { get; set; }
+    }
+    public class PwaSettingsErrors
+    {
+        public PwaSettingsErrors() { }
+        public System.Collections.Generic.List<BaryoDev.Umbraco.Pwa.Models.PwaSettingsError> Errors { get; set; }
+    }
+    public class PwaSettingsRevision
+    {
+        public PwaSettingsRevision() { }
+        public long Revision { get; set; }
+    }
+    public class PwaSettingsSaveRequest
+    {
+        public PwaSettingsSaveRequest() { }
+        public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings? Manifest { get; set; }
+        public long? Revision { get; set; }
+    }
+    public class PwaSettingsSaveResult
+    {
+        public PwaSettingsSaveResult() { }
+        public long Revision { get; set; }
+        public System.Collections.Generic.List<string> Warnings { get; set; }
+    }
+    public class PwaSettingsView
+    {
+        public PwaSettingsView() { }
+        public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings Config { get; set; }
+        public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings Effective { get; set; }
+        public long Revision { get; set; }
+        public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings? Stored { get; set; }
+    }
     public class PwaShellShare
     {
         public PwaShellShare() { }
@@ -240,6 +313,7 @@ namespace BaryoDev.Umbraco.Pwa
         public System.Collections.Generic.List<BaryoDev.Umbraco.Pwa.PwaIcon> Icons { get; set; }
         public string? LaunchHandler { get; set; }
         public string? Name { get; set; }
+        public string? Orientation { get; set; }
         public string? Scope { get; set; }
         public System.Collections.Generic.List<BaryoDev.Umbraco.Pwa.PwaScreenshot> Screenshots { get; set; }
         public BaryoDev.Umbraco.Pwa.PwaShareTarget? ShareTarget { get; set; }

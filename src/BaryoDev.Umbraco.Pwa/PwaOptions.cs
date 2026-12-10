@@ -277,6 +277,13 @@ public class PwaManifestOptions
     /// upgrading from 0.3.0 without anyone asking for it.
     /// </remarks>
     public string? LaunchHandler { get; set; }
+
+    /// <summary>
+    /// The orientation the installed app locks to: any, natural, landscape, landscape-primary,
+    /// landscape-secondary, portrait, portrait-primary or portrait-secondary. Unset by default, so
+    /// the key is omitted and the device decides. An unrecognised value is left out of the manifest.
+    /// </summary>
+    public string? Orientation { get; set; }
 }
 
 public class PwaIcon

@@ -142,6 +142,7 @@ public class BackofficeSectionAccessTests
     [InlineData("summary")]
     [InlineData("installs")]
     [InlineData("readiness")]
+    [InlineData("settings")]
     public async Task A_backoffice_user_without_the_settings_section_is_refused(string endpoint)
     {
         var token = await TokenForGroupAsync("Editors", "editors");
@@ -152,9 +153,22 @@ public class BackofficeSectionAccessTests
     }
 
     [Theory]
+    [InlineData("PUT")]
+    [InlineData("DELETE")]
+    public async Task A_backoffice_user_without_the_settings_section_cannot_change_the_settings(string method)
+    {
+        var token = await TokenForGroupAsync("Editors", "editors");
+
+        var status = await CallAsync("settings", token, new HttpMethod(method));
+
+        status.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    [Theory]
     [InlineData("summary")]
     [InlineData("installs")]
     [InlineData("readiness")]
+    [InlineData("settings")]
     public async Task A_backoffice_user_with_the_settings_section_is_allowed(string endpoint)
     {
         // The control, and it carries as much weight as the refusal. SectionAccessSettings applied
@@ -166,11 +180,16 @@ public class BackofficeSectionAccessTests
         status.ShouldBe(HttpStatusCode.OK);
     }
 
-    private async Task<HttpStatusCode> CallAsync(string endpoint, string token)
+    private async Task<HttpStatusCode> CallAsync(string endpoint, string token, HttpMethod? method = null)
     {
         using var http = Client();
         using var request = new HttpRequestMessage(
-            HttpMethod.Get, $"{_site.SecureBaseUrl}/umbraco/management/api/v1/baryodev/pwa/{endpoint}");
+            method ?? HttpMethod.Get, $"{_site.SecureBaseUrl}/umbraco/management/api/v1/baryodev/pwa/{endpoint}");
+        if (method == HttpMethod.Put)
+        {
+            request.Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
+        }
+
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         var response = await http.SendAsync(request);

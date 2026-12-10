@@ -19,6 +19,7 @@ public class BackofficeAccessTests
     private const string Funnel = "/umbraco/management/api/v1/baryodev/pwa/installs/funnel";
     private const string Offline = "/umbraco/management/api/v1/baryodev/pwa/installs/offline";
     private const string Retention = "/umbraco/management/api/v1/baryodev/pwa/installs/retention";
+    private const string Settings = "/umbraco/management/api/v1/baryodev/pwa/settings";
 
     /// <summary>
     /// The one that costs something to reach. It runs the icon probe, so an unauthenticated
@@ -39,11 +40,22 @@ public class BackofficeAccessTests
     [InlineData(Funnel)]
     [InlineData(Offline)]
     [InlineData(Retention)]
+    [InlineData(Settings)]
     public async Task An_anonymous_caller_gets_nothing(string path)
     {
         var response = await _site.Client.GetAsync(path);
 
         response.StatusCode.ShouldBeOneOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task An_anonymous_caller_cannot_change_or_reset_the_settings()
+    {
+        var put = await _site.Client.PutAsync(Settings, new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+        var delete = await _site.Client.DeleteAsync(Settings);
+
+        put.StatusCode.ShouldBeOneOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden);
+        delete.StatusCode.ShouldBeOneOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden);
     }
 
     [Fact]
@@ -92,7 +104,7 @@ public class BackofficeAccessTests
     {
         // A 401 proves the route exists and is guarded. A 404 would mean the dashboard is calling
         // a URL that was never mapped, which looks identical to "no installs yet" in the UI.
-        foreach (var path in new[] { Summary, Installs, Readiness, Weekly, Funnel, Offline, Retention })
+        foreach (var path in new[] { Summary, Installs, Readiness, Weekly, Funnel, Offline, Retention, Settings })
         {
             var response = await _site.Client.GetAsync(path);
             response.StatusCode.ShouldNotBe(HttpStatusCode.NotFound, $"{path} should be routed");

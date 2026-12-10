@@ -237,6 +237,46 @@ public class GeneratedAssetTests
         handler.GetProperty("client_mode").GetString().ShouldBe("focus-existing");
     }
 
+    [Theory]
+    [InlineData("any")]
+    [InlineData("natural")]
+    [InlineData("landscape")]
+    [InlineData("landscape-primary")]
+    [InlineData("landscape-secondary")]
+    [InlineData("portrait")]
+    [InlineData("portrait-primary")]
+    [InlineData("portrait-secondary")]
+    public void Every_orientation_the_spec_defines_is_written_through(string value)
+    {
+        var manifest = Generator(o => o.Manifest.Orientation = value).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        doc.RootElement.GetProperty("orientation").GetString().ShouldBe(value);
+    }
+
+    [Theory]
+    [InlineData("sideways")]
+    [InlineData("portrait_primary")]
+    [InlineData("landscape portrait")]
+    [InlineData("   ")]
+    public void An_unrecognised_orientation_is_left_out(string value)
+    {
+        var manifest = Generator(o => o.Manifest.Orientation = value).Manifest();
+
+        using var doc = JsonDocument.Parse(manifest);
+        doc.RootElement.TryGetProperty("orientation", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void An_unset_orientation_leaves_the_manifest_unchanged()
+    {
+        var unset = Generator(o => o.Manifest.Orientation = null).Manifest();
+        var invalid = Generator(o => o.Manifest.Orientation = "sideways").Manifest();
+
+        unset.ShouldBe(invalid);
+        unset.ShouldNotContain("orientation");
+    }
+
     [Fact]
     public void The_manifest_omits_the_launch_handler_when_unset()
     {

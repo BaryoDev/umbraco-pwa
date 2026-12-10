@@ -64,6 +64,19 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             : null;
     }
 
+    internal static readonly string[] KnownOrientations =
+    [
+        "any", "natural", "landscape", "landscape-primary", "landscape-secondary",
+        "portrait", "portrait-primary", "portrait-secondary",
+    ];
+
+    /// <summary>The orientation lowercased and trimmed when the spec defines it, otherwise null.</summary>
+    internal static string? CleanOrientation(string? value)
+    {
+        var cleaned = value?.Trim().ToLowerInvariant();
+        return cleaned is not null && KnownOrientations.Contains(cleaned) ? cleaned : null;
+    }
+
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -91,8 +104,11 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             return false;
         }
 
-        return !value.Any(c => c == '\\' || c == '#' || char.IsWhiteSpace(c) || char.IsControl(c));
+        return !value.Any(c => c == '\\' || c == '#' || IsSpaceOrControl(c));
     }
+
+    /// <summary>Whether a character is whitespace or a control character.</summary>
+    internal static bool IsSpaceOrControl(char c) => char.IsWhiteSpace(c) || char.IsControl(c);
 
     /// <summary>"GET" or "POST" in upper case, or null for anything else.</summary>
     internal static string? CleanShareMethod(string? value)
@@ -164,6 +180,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             display = m.Display,
             theme_color = m.ThemeColor,
             background_color = m.BackgroundColor,
+            orientation = CleanOrientation(m.Orientation),
             launch_handler = LaunchHandler(m.LaunchHandler),
             icons = m.Icons.Select(i => new
             {
