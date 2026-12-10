@@ -290,10 +290,11 @@ public class PwaSettingsView
 
 public class PwaSettingsSaveRequest
 {
-    /// <summary>The revision last read. A save against any other revision is refused.</summary>
-    public long Revision { get; set; }
+    /// <summary>The revision last read. Required. A save against any other revision is refused.</summary>
+    public long? Revision { get; set; }
 
-    public PwaManifestSettings Manifest { get; set; } = new();
+    /// <summary>The fields to save. Required. An object with every field null clears them all.</summary>
+    public PwaManifestSettings? Manifest { get; set; }
 }
 
 public class PwaSettingsSaveResult

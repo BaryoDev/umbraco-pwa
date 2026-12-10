@@ -80,6 +80,8 @@ public class PwaSettingsOverlayTests
         { nameof(PwaStoredManifest.StartUrl), "//evil.example/" },
         { nameof(PwaStoredManifest.StartUrl), "javascript:alert(1)" },
         { nameof(PwaStoredManifest.StartUrl), "relative" },
+        { nameof(PwaStoredManifest.StartUrl), "/a b" },
+        { nameof(PwaStoredManifest.StartUrl), "/a\tb" },
         { nameof(PwaStoredManifest.Display), "sideways" },
         { nameof(PwaStoredManifest.ThemeColor), "red" },
         { nameof(PwaStoredManifest.ThemeColor), "#12345" },

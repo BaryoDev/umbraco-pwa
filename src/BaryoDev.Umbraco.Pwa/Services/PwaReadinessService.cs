@@ -70,18 +70,9 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
         HttpRequest request,
         CancellationToken ct = default)
     {
-        return await CheckAsync(request, _options.CurrentValue, ct);
-    }
-
-    /// <summary>Runs every check against <paramref name="options"/> instead of the live options.</summary>
-    internal async Task<PwaReadiness> CheckAsync(
-        HttpRequest request,
-        PwaOptions options,
-        CancellationToken ct)
-    {
         List<PwaCheck> checks = [CreateHttpsCheck(request), CreateForwardedHeadersCheck(request)];
 
-        await AddCommonChecksAsync(checks, options, ct);
+        await AddCommonChecksAsync(checks, _options.CurrentValue, ct);
 
         return CreateResult(checks);
     }
@@ -178,23 +169,8 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
     {
         var m = o.Manifest;
 
-        checks.Add(new PwaCheck
-        {
-            Name = "Manifest has a name",
-            Passed = !string.IsNullOrWhiteSpace(m.Name),
-            Detail = string.IsNullOrWhiteSpace(m.Name)
-                ? "Set BaryoDev:Pwa:Manifest:Name. Without it the install prompt has nothing to call your app."
-                : m.Name!,
-        });
-
-        checks.Add(new PwaCheck
-        {
-            Name = "Display mode is app-like",
-            Passed = m.Display is "standalone" or "fullscreen" or "minimal-ui",
-            Detail = m.Display == "browser"
-                ? "A display of \"browser\" tells the browser not to treat this as an app, so it will not offer to install it."
-                : m.Display,
-        });
+        checks.Add(NameCheck(m));
+        checks.Add(DisplayCheck(m));
 
         foreach (var required in new[] { "192x192", "512x512" })
         {
@@ -229,14 +205,7 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
             });
         }
 
-        var (startOk, startDetail) = StartUrlHasContent(m.StartUrl);
-
-        checks.Add(new PwaCheck
-        {
-            Name = "Start URL has content",
-            Passed = startOk,
-            Detail = startDetail,
-        });
+        checks.Add(StartUrlCheck(m));
 
         checks.Add(MemberContentCheck(o));
         checks.Add(ImportScriptsCheck(o));
@@ -254,6 +223,55 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
                 : "Optional. Without one, Android crops your icon into a white circle.",
             Advisory = true,
         });
+    }
+
+    internal const string NameCheckName = "Manifest has a name";
+    internal const string DisplayCheckName = "Display mode is app-like";
+    internal const string StartUrlCheckName = "Start URL has content";
+
+    /// <summary>
+    /// The three checks an editor on the settings screen can change, each under the settings field
+    /// it belongs to. Makes no HTTP request. The start URL check may ask Umbraco about content.
+    /// </summary>
+    internal List<(string Field, PwaCheck Check)> EditableChecks(PwaOptions options)
+    {
+        var m = options.Manifest;
+        return
+        [
+            ("name", NameCheck(m)),
+            ("display", DisplayCheck(m)),
+            ("startUrl", StartUrlCheck(m)),
+        ];
+    }
+
+    private static PwaCheck NameCheck(PwaManifestOptions m) => new()
+    {
+        Name = NameCheckName,
+        Passed = !string.IsNullOrWhiteSpace(m.Name),
+        Detail = string.IsNullOrWhiteSpace(m.Name)
+            ? "Set BaryoDev:Pwa:Manifest:Name. Without it the install prompt has nothing to call your app."
+            : m.Name!,
+    };
+
+    private static PwaCheck DisplayCheck(PwaManifestOptions m) => new()
+    {
+        Name = DisplayCheckName,
+        Passed = m.Display is "standalone" or "fullscreen" or "minimal-ui",
+        Detail = m.Display == "browser"
+            ? "A display of \"browser\" tells the browser not to treat this as an app, so it will not offer to install it."
+            : m.Display,
+    };
+
+    private PwaCheck StartUrlCheck(PwaManifestOptions m)
+    {
+        var (startOk, startDetail) = StartUrlHasContent(m.StartUrl);
+
+        return new PwaCheck
+        {
+            Name = StartUrlCheckName,
+            Passed = startOk,
+            Detail = startDetail,
+        };
     }
 
     /// <summary>
