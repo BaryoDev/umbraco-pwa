@@ -1334,7 +1334,11 @@ async function precacheFallbackAssets(copy) {
       // legible and fails loudly rather than silently if the two ever disagree.
       navigator.serviceWorker
         .register(BASE + "/sw.js", { scope: BASE + "/" })
-        .then(function (reg) { try { contentSync(reg); } catch (e) {} })
+        .catch(function () {});
+      // Own chain: register() can resolve while the worker still installs, and ready resolves with
+      // a registration that has an active worker, which periodicSync.register needs.
+      navigator.serviceWorker.ready
+        .then(function (reg) { contentSync(reg); })
         .catch(function () {});
     });
   }

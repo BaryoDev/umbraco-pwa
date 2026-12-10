@@ -482,7 +482,7 @@ next run asks again. Nothing is logged.
 ### Registering the sync from the page
 
 With `ContentSync:Enabled` on, `baryodev-pwa.js` registers the periodic sync once the service worker
-registration resolves, when all of these hold:
+is active, when all of these hold:
 
 - the registration has `periodicSync` (Chromium browsers only);
 - the app is running installed, using the same check as the install reports (`standalone` or

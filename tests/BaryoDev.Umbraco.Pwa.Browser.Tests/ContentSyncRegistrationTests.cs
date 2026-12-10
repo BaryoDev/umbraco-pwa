@@ -45,6 +45,7 @@ public class ContentSyncRegistrationTests
         log.GetProperty("register")[0].GetProperty("tag").GetString().ShouldBe(Tag);
         log.GetProperty("register")[0].GetProperty("minInterval").GetInt64().ShouldBe(SixHoursMs);
         log.GetProperty("unregister").GetArrayLength().ShouldBe(0);
+        log.GetProperty("invalidState").GetInt32().ShouldBe(0);
     }
 
     [Fact]
@@ -149,8 +150,16 @@ public class ContentSyncRegistrationTests
         var periodicSync = hasPeriodicSync
             ? """
               get() {
+                const reg = this;
                 return {
-                  register: (tag, options) => { log.register.push({ tag, minInterval: options.minInterval }); return Promise.resolve(); },
+                  register: (tag, options) => {
+                    if (!reg.active) {
+                      log.invalidState++;
+                      return Promise.reject(new DOMException('No active worker', 'InvalidStateError'));
+                    }
+                    log.register.push({ tag, minInterval: options.minInterval });
+                    return Promise.resolve();
+                  },
                   unregister: tag => { log.unregister.push(tag); return Promise.resolve(); },
                   getTags: () => { log.getTags++; return Promise.resolve(tags.slice()); }
                 };
@@ -161,7 +170,7 @@ public class ContentSyncRegistrationTests
         await context.AddInitScriptAsync(
             $$"""
             (() => {
-              const log = { register: [], unregister: [], queries: [], getTags: 0 };
+              const log = { register: [], unregister: [], queries: [], getTags: 0, invalidState: 0 };
               window.__sync = log;
               const tags = {{tagList}};
 
