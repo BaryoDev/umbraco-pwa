@@ -424,8 +424,8 @@ static class SyncHooks
                     ContentTypeKey = _typeKey,
                     ParentKey = null,
                     TemplateKey = _templateKey,
-                    InvariantName = name,
-                    InvariantProperties = [],
+                    Variants = [new Umbraco.Cms.Core.Models.ContentEditing.VariantModel { Name = name }],
+                    Properties = [],
                 },
                 userKey);
         if (!created.Success) throw new InvalidOperationException($"The page {name} was not created: {created.Status}.");
