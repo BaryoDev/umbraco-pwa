@@ -91,7 +91,8 @@ public class ClientBehaviourTests
     public async Task An_appinstalled_event_in_a_tab_sends_a_report_marked_as_an_install_event()
     {
         var page = await NewPageAsync(Android);
-        await page.GotoAsync(LiveSiteFixture.EntryPage);
+        // The page load sends its own report. Wait it out, or it is the one caught below.
+        await ReportFrom(page, () => page.GotoAsync(LiveSiteFixture.EntryPage));
 
         var (body, _) = await ReportFrom(
             page, () => page.EvaluateAsync("() => window.dispatchEvent(new Event('appinstalled'))"));
