@@ -460,8 +460,8 @@ outcomes count as never cacheable and let the mark move: a `404`, a `410` or any
 those below, a response a navigation would not store, a path the worker skips, and a single page over 1 MB.
 These keep the old mark: a network error or timeout, a `5xx`, a `408`, `425` or `429`, a list longer
 than the worker's `MaxPages` (an older worker after the option was raised; the first `MaxPages`
-are still processed), and a run that reaches the 4 MB budget (it stops there, and the next run starts
-from the same mark, gets the same pages and refreshes the ones already stored). A page that keeps
+are still processed), and a run that reaches the 4 MB budget (it stops there and continues where it
+stopped on the next sync, skipping the pages already stored). A page that keeps
 failing therefore holds the mark until it succeeds or ages out of the endpoint's 30 day window.
 Nothing is logged.
 

@@ -171,11 +171,12 @@ public class ContentSyncBehaviourTests
     }
 
     [Fact]
-    public async Task A_run_over_four_megabytes_keeps_the_mark_and_a_later_run_finishes()
+    public async Task A_run_over_four_megabytes_keeps_the_mark_and_the_same_list_finishes_on_the_next_run()
     {
         await StubReset();
         var worker = await Start("/sync-stub-sw.js");
         await Seed(worker);
+        await ResetHits();
 
         await StubUrls("/sync-stub/fat-1", "/sync-stub/fat-2", "/sync-stub/fat-3", "/sync-stub/fat-4", "/sync-stub/fat-5");
         await Dispatch(worker);
@@ -185,10 +186,11 @@ public class ContentSyncBehaviourTests
         (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/fat-5");
         (await Mark(worker.Page)).ShouldBe("stub-1");
 
-        await StubUrls("/sync-stub/fat-5");
         await Dispatch(worker);
         await WaitFor(async () => await Mark(worker.Page) == "stub-3");
         (await ShellKeys(worker.Page)).ShouldContain("/sync-stub/fat-5");
+        foreach (var n in new[] { "fat-1", "fat-2", "fat-3", "fat-4" })
+            (await Hits("/sync-stub/" + n)).ShouldBe(1);
     }
 
     [Fact]
@@ -197,6 +199,7 @@ public class ContentSyncBehaviourTests
         await StubReset();
         var worker = await Start("/sync-stub-sw.js");
         await Seed(worker);
+        await ResetHits();
 
         await StubUrls("/sync-stub/busy", "/sync-stub/after");
         await Dispatch(worker);
@@ -205,6 +208,13 @@ public class ContentSyncBehaviourTests
 
         (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/busy");
         (await Mark(worker.Page)).ShouldBe("stub-1");
+
+        await Dispatch(worker);
+        await WaitFor(async () => (await StubSince()).Length == 3);
+        await Task.Delay(1000);
+
+        (await Mark(worker.Page)).ShouldBe("stub-1");
+        (await Hits("/sync-stub/after")).ShouldBe(1);
     }
 
     [Fact]

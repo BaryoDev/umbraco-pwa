@@ -703,6 +703,7 @@ const SYNC_URL = {{J(changesUrl)}};
 const SYNC_MAX_PAGES = {{maxPages.ToString(CultureInfo.InvariantCulture)}};
 const SYNC_PAGE_BYTES = 1048576;
 const SYNC_RUN_BYTES = 4194304;
+const SYNC_URL_CHARS = 2000;
 const SYNC_LIST_BYTES = 65536;
 const SYNC_FETCH_MS = 10000;
 const SYNC_KEY = new URL("/__baryodev-pwa-sync", self.location.origin).href;
@@ -725,18 +726,23 @@ function readMark() {
     .open(META)
     .then((c) => c.match(SYNC_KEY))
     .then((r) => (r ? r.json() : null))
-    .then((m) => (m && typeof m.mark === "string" && m.mark.length > 0 && m.mark.length < 200 ? m.mark : null))
+    .then((m) => {
+      if (!m || typeof m.mark !== "string" || m.mark.length === 0 || m.mark.length >= 200) return null;
+      const ok = Array.isArray(m.done) && m.done.length <= SYNC_MAX_PAGES && m.done.every((d) => typeof d === "string" && d.length <= SYNC_URL_CHARS);
+      return { mark: m.mark, done: ok ? m.done : [] };
+    })
     .catch(() => null);
 }
 
-function writeMark(mark) {
+function writeMark(mark, done) {
   return caches
     .open(META)
-    .then((c) => c.put(SYNC_KEY, new Response(JSON.stringify({ mark }), { headers: { "Content-Type": "application/json" } })))
+    .then((c) => c.put(SYNC_KEY, new Response(JSON.stringify({ mark, done }), { headers: { "Content-Type": "application/json" } })))
     .catch(() => {});
 }
 
-// Settled means cached or never cacheable. Anything transient is unsettled and keeps the old mark.
+// Settled means cached or never cacheable. Anything transient is unsettled and keeps the old mark,
+// and the pages already settled for that mark are remembered so the next run skips them.
 const SYNC_SETTLED = 0;
 const SYNC_RETRY = 1;
 const SYNC_STOP = 2;
@@ -790,7 +796,7 @@ async function syncPage(u, run) {
   }
   // A page over its own budget will never fit, so it is settled.
   if (!blob) return SYNC_SETTLED;
-  // Not stored, and the endpoint will not list it again once the mark moves, so the run stops here.
+  // Not stored, so the run stops here and the next one continues with this page.
   if (run.bytes + blob.size > SYNC_RUN_BYTES) return SYNC_STOP;
 
   // Fetch exposes the decoded body, so these headers would describe bytes that are not stored.
@@ -809,7 +815,7 @@ async function syncPage(u, run) {
 async function sync() {
   try {
     const stored = await readMark();
-    const resp = await fetch(SYNC_URL + (stored ? "?since=" + encodeURIComponent(stored) : ""), {
+    const resp = await fetch(SYNC_URL + (stored ? "?since=" + encodeURIComponent(stored.mark): ""), {
       credentials: "omit",
       cache: "no-store",
       signal: syncSignal(),
@@ -824,12 +830,20 @@ async function sync() {
     const run = { bytes: 0 };
     // A list longer than this worker's cap leaves a tail it never sees, so the mark must not move.
     let settled = body.urls.length <= SYNC_MAX_PAGES;
+    const done = stored ? stored.done.slice() : [];
+    const skip = new Set(done);
     for (const u of body.urls.slice(0, SYNC_MAX_PAGES)) {
+      if (skip.has(u)) continue;
       const outcome = await syncPage(u, run);
-      if (outcome === SYNC_STOP) return;
-      if (outcome === SYNC_RETRY) settled = false;
+      if (outcome === SYNC_SETTLED) {
+        if (typeof u === "string" && u.length <= SYNC_URL_CHARS && done.length < SYNC_MAX_PAGES) done.push(u);
+      } else {
+        settled = false;
+        if (outcome === SYNC_STOP) break;
+      }
     }
-    if (settled) await writeMark(body.mark);
+    if (settled) await writeMark(body.mark, []);
+    else if (stored) await writeMark(stored.mark, done);
   } catch (e) {
     // Nothing is stored, so the next run starts from the same mark.
   }
