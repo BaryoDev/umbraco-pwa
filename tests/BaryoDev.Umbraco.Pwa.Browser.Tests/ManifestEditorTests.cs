@@ -485,19 +485,25 @@ public class ManifestEditorTests
     {
         var api = new SettingsApi();
         var page = await Open(api);
-        await page.EvaluateAsync("() => { window.__status = document.querySelector('[role=status]'); }");
+        // The preview's uui-button is an undefined element and cannot take focus, so the call is recorded.
+        await page.EvaluateAsync(@"() => {
+            window.__status = document.querySelector('[role=status]');
+            window.__focused = [];
+            const focus = HTMLElement.prototype.focus;
+            HTMLElement.prototype.focus = function () { window.__focused.push(this.id || this.className); return focus.call(this); };
+        }");
 
         await page.Locator("#pwa-m-save").ClickAsync();
         await page.Locator("[role=status]").Filter(new() { HasTextString = "Saved." }).WaitForAsync();
 
         (await page.EvaluateAsync<bool>("() => window.__status === document.querySelector('[role=status]') && window.__status.isConnected"))
             .ShouldBeTrue();
-        (await page.EvaluateAsync<string>("() => document.activeElement && document.activeElement.id")).ShouldBe("pwa-m-save");
+        (await page.EvaluateAsync<string>("() => window.__focused.at(-1)")).ShouldBe("pwa-m-save");
 
         api.Put = _ => (500, new { });
         await page.Locator("#pwa-m-save").ClickAsync();
         await page.Locator("[role=alert]").WaitForAsync();
-        (await page.EvaluateAsync<bool>("() => document.activeElement.classList.contains('pwa-m-alert')")).ShouldBeTrue();
+        (await page.EvaluateAsync<string>("() => window.__focused.at(-1)")).ShouldContain("pwa-m-alert");
     }
 
     [Fact]
