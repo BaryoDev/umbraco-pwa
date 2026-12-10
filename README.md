@@ -396,8 +396,8 @@ requests are rejected on shape: `400`, `415` or `413`.
 
 `ServiceWorker:ContentSync:Enabled` turns on `GET /umbraco/pwa/api/changes?since=<mark>`, which tells
 a browser which public pages were published since it last asked. It is off by default, and while it is
-off the endpoint answers `404` and nothing is recorded. Nothing calls it yet: the worker side comes in a
-following change.
+off the endpoint answers `404` and nothing is recorded. The service worker side is described under
+[Periodic sync in the worker](#periodic-sync-in-the-worker). Nothing registers it yet.
 
 ```json
 { "mark": "2026-01-15T09:30:00.0000000Z", "urls": ["/news/spring-update/"], "truncated": false }
@@ -432,6 +432,54 @@ following change.
 ```json
 { "BaryoDev": { "Pwa": { "ServiceWorker": { "ContentSync": { "Enabled": true } } } } }
 ```
+
+### Periodic sync in the worker
+
+With `ContentSync:Enabled` on, the generated worker also handles a `periodicsync` event whose tag is
+`baryodev-pwa-content`. With it off the worker has no such handler and is unchanged. On the event it:
+
+1. reads the last mark it stored (in the `-meta` cache; it is a time the server chose and identifies
+   no one) and asks the changes endpoint, sending `since` only when it has a mark. Credentials are
+   omitted and the browser's HTTP cache is bypassed. Any answer other than `200`, a network error, a
+   list over 64 KB or a mark that is not 1 to 199 characters ends the run and leaves the mark as it was;
+2. takes at most `MaxPages` URLs, and skips any that are not a path on the site, are under the
+   backoffice, the API prefix or `SkipPaths`, which is the same rule navigations use;
+3. fetches each page without credentials, so a signed-in member's version is never what is cached,
+   and stores it only when a navigation would have: `200`, not `no-store` or `private`, no `Vary: Cookie`,
+   not redirected. Pages are stored in the cache navigations read from, under the exact URL listed, so
+   an offline navigation finds a synced page only by that exact URL;
+4. limits a page to 1 MB and a run to 4 MB. Each read is limited by the page limit and by what is left
+   of the run. The size is checked before the body is buffered, from `Content-Length` when present and
+   otherwise while reading, which is cancelled once over the limit. Page fetches bypass the browser's
+   HTTP cache, so a page republished after an earlier fetch is never answered with the old body.
+
+Every fetch, the endpoint and each page, is cut off after 10 seconds where the browser supports
+`AbortSignal.timeout`. A page that times out is retried by a later run, and the pages after it are
+still tried.
+
+The mark moves only when every listed page is either stored or will never be cacheable. These
+outcomes count as never cacheable and let the mark move: a `404`, a `410` or any other `4xx` except
+those below, a response a navigation would not store, a path the worker skips, and a single page over 1 MB.
+These leave a page unfinished: a network error or timeout, a `5xx`, a `408`, `425` or `429`, and a run
+that reaches the 4 MB budget (a page within 1 MB that does not fit in what is left of the run stops the
+run).
+
+When a run leaves pages unfinished, the worker keeps the old mark, remembers the mark the endpoint
+returned for that batch, and keeps the list of pages from that batch that are not finished yet (at most
+`MaxPages`, each at most 2000 characters). This is the pending batch. The next run does not ask the
+endpoint: it works through the pending pages with the same rules and limits, and pages that finish
+leave the list. When the list is empty the mark moves to the one the endpoint returned for the batch.
+Because the endpoint is not asked in between, a page republished while a batch is pending is listed
+again by the request that follows, which carries the new mark. A page that keeps failing holds its batch,
+so a batch is dropped once it is more than 7 days old, and the mark then moves to the batch's mark.
+The endpoint's 30 day window also bounds how long such a page can matter.
+
+A list longer than the worker's `MaxPages` (an older worker after the option was raised) is handled
+differently: the first `MaxPages` are processed, but no pending batch and no new mark is stored, and the
+next run asks again. Nothing is logged.
+
+Registering the periodic sync from the page is not part of this change and comes with the next one, so
+until then no browser sends the event.
 
 ## An install page you can link to
 

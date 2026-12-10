@@ -944,6 +944,13 @@ public class InstallPromptTests
         public IDisposable? OnChange(Action<PwaOptions, string?> listener) => null;
     }
 
+    private static PwaAssetGenerator Generator(Action<PwaOptions>? configure = null)
+    {
+        var options = new PwaOptions();
+        configure?.Invoke(options);
+        return new PwaAssetGenerator(new FixedOptions(options));
+    }
+
     [Fact]
     public async Task The_prompt_waits_for_the_browser_to_confirm_the_site_qualifies()
     {
@@ -1277,5 +1284,52 @@ public class InstallPromptTests
             reads.Count(l => l.Contains("normalisePath(") && l.EndsWith(".pathname);"))
                 .ShouldBe(1, $"{route} should feed normalisePath exactly once");
         }
+    }
+
+    [Fact]
+    public void A_worker_with_content_sync_off_is_the_same_as_one_with_the_option_absent_and_has_no_handler()
+    {
+        var absent = Generator().ServiceWorker();
+        var off = Generator(o => o.ServiceWorker.ContentSync.Enabled = false).ServiceWorker();
+
+        off.ShouldBe(absent);
+        off.ShouldNotContain("periodicsync");
+        off.ShouldNotContain("baryodev-pwa-content");
+        off.ShouldNotContain("isSkipped");
+    }
+
+    [Fact]
+    public void A_worker_with_content_sync_on_handles_the_tag_and_fetches_without_credentials()
+    {
+        var worker = Generator(o => o.ServiceWorker.ContentSync.Enabled = true).ServiceWorker();
+
+        worker.ShouldContain("self.addEventListener(\"periodicsync\"");
+        worker.ShouldContain("const SYNC_TAG = \"baryodev-pwa-content\";");
+        worker.ShouldContain("if (e.tag === SYNC_TAG) e.waitUntil(sync());");
+        worker.ShouldContain("credentials: \"omit\"");
+        worker.ShouldContain("cache: \"no-store\"");
+        worker.ShouldNotContain(".addAll(");
+    }
+
+    [Fact]
+    public void A_worker_with_content_sync_on_keeps_the_skip_rule_in_one_place()
+    {
+        var worker = Generator(o => o.ServiceWorker.ContentSync.Enabled = true).ServiceWorker();
+
+        worker.Split("SKIP.some(").Length.ShouldBe(2);
+        worker.ShouldContain("if (isSkipped(path)) return;");
+    }
+
+    [Fact]
+    public void A_worker_with_content_sync_on_writes_the_changes_url_under_the_path_base_and_the_page_cap()
+    {
+        var worker = Generator(o =>
+        {
+            o.ServiceWorker.ContentSync.Enabled = true;
+            o.ServiceWorker.ContentSync.MaxPages = 7;
+        }).ServiceWorker("/app");
+
+        worker.ShouldContain("const SYNC_URL = \"/app/umbraco/pwa/api/changes\";");
+        worker.ShouldContain("const SYNC_MAX_PAGES = 7;");
     }
 }
