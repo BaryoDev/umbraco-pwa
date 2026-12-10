@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BaryoDev.Umbraco.Pwa.Tests;
@@ -51,6 +52,11 @@ public class UmbracoSiteFixture : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("BaryoDev:Pwa:ServiceWorker:Version", "test1");
 
         builder.UseEnvironment("Development");
+
+        // A real media item with a real file cannot be made the same way on Umbraco 16, 17 and 18,
+        // so the icon tests choose their source images through this stand-in.
+        builder.ConfigureTestServices(services =>
+            services.AddSingleton<BaryoDev.Umbraco.Pwa.Services.IPwaIconSourceResolver>(TestIconSources.Instance));
     }
 
     public async Task InitializeAsync()

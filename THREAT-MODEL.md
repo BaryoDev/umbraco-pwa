@@ -54,7 +54,7 @@ anything cached while one person was signed in is readable by whoever uses that 
 - **Whoever configures the site.** Trusted. If they can edit `appsettings.json` they can usually
   open a shell, so config is not a boundary.
 
-## The five boundaries
+## The six boundaries
 
 ### 1. Anonymous visitor to the report endpoint
 
@@ -147,6 +147,26 @@ later in case Umbraco's caches were behind. A page that fails goes back to the c
 Thin spot: protection applied by means that raise no notification, such as a direct database edit,
 is noticed at the next rebuild (a restart or any change to the page), not at once. Only Settings
 section users, who are administrators, can choose the page.
+
+### 6. An editor-chosen image, decoded and written under the web root
+
+Choosing an icon image makes the package decode a file an editor uploaded and write four files under
+`wwwroot/baryodev-pwa/icons/`, which the site then serves to everyone. Image decoders are a classic
+attack surface, and a small file can claim to hold a huge picture.
+
+Enforced: the file is read only through the media item's own path and the media file system, never
+from anything in the request. It is refused above 10 MB before any decoding. Only the header is read
+first, and a source above 20 megapixels or under 512 pixels on the short side is refused before a
+pixel is decoded, which bounds memory at about 80 MB for one generation. Only PNG, JPEG, WebP, GIF
+and BMP are accepted, by what the decoder recognises and not by file name. A GIF decodes its first
+frame only. SVG is refused, so no script-capable file is ever copied. Nothing from a request reaches
+a file name: names are fixed stems plus a hash. Output is re-encoded PNG, so no bytes of the source
+are served. Files are written under a temporary name and moved, and only this package's own pattern
+of names is ever deleted. Generation never throws into the caller and is serialised, one at a time.
+
+Thin spot: ImageSharp is a third-party decoder, so a flaw in it would be reachable by any Settings
+section user who can upload media. The limits above are the bound, and the package pins a version
+with no open advisory.
 
 ## Out of scope
 

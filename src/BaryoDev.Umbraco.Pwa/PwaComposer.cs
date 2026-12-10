@@ -35,6 +35,9 @@ public class PwaComposer : IComposer
         builder.Services.AddSingleton<IPwaOfflinePageResolver, PwaOfflinePageResolver>();
         builder.Services.AddSingleton<PwaOptionsRebuilder>();
         builder.Services.AddSingleton<PwaOfflinePageWatch>();
+        builder.Services.AddSingleton<IPwaIconSourceResolver, PwaMediaIconSource>();
+        builder.Services.AddSingleton<IPwaIconGenerator, PwaIconGenerator>();
+        builder.Services.AddSingleton<PwaIconsWatch>();
         builder.Services.AddSingleton<IPostConfigureOptions<PwaOptions>, PwaSettingsOverlay>();
         builder.CacheRefreshers().Add<PwaSettingsCacheRefresher>();
 
@@ -81,6 +84,9 @@ public class PwaComposer : IComposer
         builder.AddNotificationHandler<ContentDeletedNotification, PwaOfflinePageHandler>();
         builder.AddNotificationHandler<PublicAccessEntrySavedNotification, PwaOfflinePageHandler>();
         builder.AddNotificationHandler<PublicAccessEntryDeletedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<MediaSavedNotification, PwaIconsHandler>();
+        builder.AddNotificationHandler<MediaMovedToRecycleBinNotification, PwaIconsHandler>();
+        builder.AddNotificationHandler<MediaDeletedNotification, PwaIconsHandler>();
     }
 }
 

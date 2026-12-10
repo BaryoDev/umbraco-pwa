@@ -35,7 +35,10 @@ public class PwaSettingsController : ManagementApiControllerBase
         _validator = services.GetRequiredService<PwaSettingsValidator>();
         _options = services.GetRequiredService<IOptionsMonitor<PwaOptions>>();
         _offlinePages = services.GetService<IPwaOfflinePageResolver>();
+        _icons = services.GetService<IPwaIconGenerator>();
     }
+
+    private readonly IPwaIconGenerator? _icons;
 
     /// <summary>The saved fields, the appsettings values and what the manifest uses now.</summary>
     [HttpGet("settings")]
@@ -56,7 +59,30 @@ public class PwaSettingsController : ManagementApiControllerBase
             Config = From(_validator.Configured()),
             Effective = From(_options.CurrentValue.Manifest),
             OfflinePage = OfflinePageView(stored.OfflinePage?.DocumentKey),
+            Icons = IconsView(stored.Icons?.MediaKey),
         });
+    }
+
+    private PwaIconsView IconsView(Guid? key)
+    {
+        if (key is not { } mediaKey) return new PwaIconsView();
+
+        var found = _icons?.Find(mediaKey, _options.CurrentValue.Manifest.BackgroundColor);
+        return new PwaIconsView
+        {
+            MediaKey = mediaKey,
+            Name = found?.Name,
+            Resolved = found is { Ok: true },
+            Files = found is { Ok: true }
+                ? found.Files.Select(f => new PwaIconFileView
+                {
+                    Src = f.Src,
+                    Sizes = f.Sizes,
+                    Type = f.Type,
+                    Purpose = f.Purpose,
+                }).ToList()
+                : [],
+        };
     }
 
     private PwaOfflinePageView OfflinePageView(Guid? key)
@@ -123,6 +149,10 @@ public class PwaSettingsController : ManagementApiControllerBase
             ? (requested.DocumentKey is { } key ? new PwaStoredOfflinePage { DocumentKey = key } : null)
             : current.OfflinePage;
 
+        var icons = request.Icons is { } requestedIcons
+            ? (requestedIcons.MediaKey is { } mediaKey ? new PwaStoredIcons { MediaKey = mediaKey } : null)
+            : current.Icons;
+
         var validation = _validator.Validate(candidate);
         var errors = new List<PwaSettingsError>(validation.Errors);
         if (request.OfflinePage is { } checkedPage
@@ -131,12 +161,25 @@ public class PwaSettingsController : ManagementApiControllerBase
             errors.Add(offlineError);
         }
 
+        // Generated against the background colour the manifest will have after this save, and only
+        // when nothing else is wrong, so a refused save writes no files.
+        if (errors.Count == 0
+            && request.Icons is { } checkedIcons
+            && _validator.IconsError(
+                checkedIcons.MediaKey,
+                candidate.BackgroundColor ?? _validator.Configured().BackgroundColor) is { } iconsError)
+        {
+            errors.Add(iconsError);
+        }
+
         if (errors.Count > 0)
         {
             return BadRequest(new PwaSettingsErrors { Errors = errors });
         }
 
-        var saved = _store.TrySave(new PwaStoredSettings { Manifest = candidate, OfflinePage = offlinePage }, expected);
+        var saved = _store.TrySave(
+            new PwaStoredSettings { Manifest = candidate, OfflinePage = offlinePage, Icons = icons },
+            expected);
         if (saved.Conflict)
         {
             return Conflict(new PwaSettingsRevision { Revision = saved.Revision });

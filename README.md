@@ -264,6 +264,37 @@ the page's key.
   page or a page above it is noticed when it is saved, and the options are checked again every time
   they rebuild.
 
+## Icons from one image
+
+Pick one image in the media library and the package makes the install icons from it, so nobody has
+to export four sizes by hand. The settings API takes `icons: { mediaKey }` next to `offlinePage`:
+left out keeps what is stored, `{ mediaKey: null }` clears it, and a key is checked and the icons are
+generated before the save is accepted. Deleting the settings clears it too.
+
+- **What is generated**, all PNG: 192x192 and 512x512 (purpose `any`, transparency kept), a 512x512
+  `maskable` icon, and a 180x180 apple touch icon. The image is fitted, never stretched, and padded
+  to a square. The maskable and apple touch icons sit on the manifest background colour with no
+  transparency. The maskable artwork is scaled into the middle 80 percent of the canvas, which is the
+  safe zone Android crops to, so a logo is not clipped.
+- **The source** must be a PNG, JPEG, WebP, GIF (first frame) or BMP of at least 512 by 512 pixels,
+  at most 10 MB and 20 megapixels. SVG is refused: export a PNG.
+- **Where the files go.** Under `wwwroot/baryodev-pwa/icons/`, named `icon-192.<hash>.png` and so
+  on. The hash covers the source file, the background colour and the generator version, so a new
+  image or colour gets new URLs and browsers never show a stale icon. Files of earlier hashes are
+  deleted after a successful generation. **The site needs a writable web root**: if it has none, or
+  cannot write to it, the save is refused with a message and nothing is stored.
+- **In the manifest.** The 192 `any`, 512 `any` and 512 `maskable` entries replace
+  `Manifest:Icons` while the files exist on the server. If the media item is deleted, trashed or no
+  longer an image, the configured icons apply again. On a load-balanced site or a fresh container the
+  files are not on disk until the server makes them: it does that in the background when the options
+  rebuild, and uses the configured icons until they exist. Saving, trashing or deleting the chosen
+  image rebuilds the options on every server.
+- **The apple touch icon** is returned in the settings API's `icons.files` with purpose
+  `apple-touch-icon`. The package does not write head tags, so add the `<link rel="apple-touch-icon">`
+  to your layout yourself.
+- **Splash screens are not generated.** Android builds its splash screen from the icon, the app name
+  and the manifest colours, so there is nothing to supply. iOS splash images are not covered.
+
 ## What it records
 
 One row per browser, keyed by an id the browser generates for itself:

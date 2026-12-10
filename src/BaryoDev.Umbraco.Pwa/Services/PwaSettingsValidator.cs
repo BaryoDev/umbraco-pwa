@@ -19,12 +19,34 @@ internal sealed class PwaSettingsValidator
         IOptionsMonitor<PwaOptions> current,
         PwaConfiguredManifest configured,
         PwaReadinessService readiness,
-        IPwaOfflinePageResolver? offlinePages = null)
+        IPwaOfflinePageResolver? offlinePages = null,
+        IPwaIconGenerator? icons = null)
     {
         _current = current;
         _configured = configured;
         _readiness = readiness;
         _offlinePages = offlinePages;
+        _icons = icons;
+    }
+
+    private readonly IPwaIconGenerator? _icons;
+
+    /// <summary>
+    /// The icons are generated here, so a source that cannot be used is refused before anything is
+    /// stored. Null when no key is given or the files were made.
+    /// </summary>
+    public PwaSettingsError? IconsError(Guid? key, string? backgroundColour)
+    {
+        if (key is not { } mediaKey) return null;
+
+        var result = _icons?.Generate(mediaKey, backgroundColour);
+        if (result is { Ok: true }) return null;
+
+        return new PwaSettingsError
+        {
+            Field = "icons",
+            Message = result?.Problem ?? "The icons cannot be generated on this site.",
+        };
     }
 
     /// <summary>

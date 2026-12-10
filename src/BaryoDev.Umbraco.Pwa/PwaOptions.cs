@@ -110,6 +110,13 @@ public class PwaOptions
 
     public PwaManifestOptions Manifest { get; set; } = new();
 
+    /// <summary>
+    /// The apple-touch-icon made from the chosen media image, root-relative. Set by the stored
+    /// settings only. The package has no head tag writer yet, so nothing reads it except the
+    /// settings API, which lists it with the generated files.
+    /// </summary>
+    internal string? AppleTouchIconUrl { get; set; }
+
     public PwaServiceWorkerOptions ServiceWorker { get; set; } = new();
 
     public PwaInstallPromptOptions InstallPrompt { get; set; } = new();

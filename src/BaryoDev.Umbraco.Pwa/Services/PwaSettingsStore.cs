@@ -33,6 +33,11 @@ internal sealed class PwaStoredOfflinePage
     public Guid? DocumentKey { get; set; }
 }
 
+internal sealed class PwaStoredIcons
+{
+    public Guid? MediaKey { get; set; }
+}
+
 internal sealed class PwaStoredSettings
 {
     public long Revision { get; set; }
@@ -41,6 +46,9 @@ internal sealed class PwaStoredSettings
     // Left out of the row when no page is chosen, so a site that never picks one stores what it always did.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PwaStoredOfflinePage? OfflinePage { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PwaStoredIcons? Icons { get; set; }
 }
 
 internal readonly record struct PwaSaveResult(bool Conflict, long Revision);
@@ -138,6 +146,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
                 Revision = current.Revision + 1,
                 Manifest = document.Manifest ?? new PwaStoredManifest(),
                 OfflinePage = KeyOrNull(document.OfflinePage),
+                Icons = KeyOrNull(document.Icons),
             };
 
             if (!_keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json)))
@@ -175,6 +184,9 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
     private static PwaStoredOfflinePage? KeyOrNull(PwaStoredOfflinePage? page) =>
         page?.DocumentKey is { } key && key != Guid.Empty ? new PwaStoredOfflinePage { DocumentKey = key } : null;
 
+    private static PwaStoredIcons? KeyOrNull(PwaStoredIcons? icons) =>
+        icons?.MediaKey is { } key && key != Guid.Empty ? new PwaStoredIcons { MediaKey = key } : null;
+
     private PwaStoredSettings Parse(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return new PwaStoredSettings();
@@ -191,6 +203,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
 
             document.Manifest ??= new PwaStoredManifest();
             document.OfflinePage = KeyOrNull(document.OfflinePage);
+            document.Icons = KeyOrNull(document.Icons);
             return document;
         }
         catch (JsonException ex)
@@ -231,6 +244,8 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
     private readonly PwaConfiguredManifest _configured;
     private readonly IPwaOfflinePageResolver? _offlinePages;
     private readonly PwaOfflinePageWatch? _watch;
+    private readonly IPwaIconGenerator? _icons;
+    private readonly PwaIconsWatch? _iconsWatch;
     private int _retryPending;
     private Timer? _retryTimer;
 
@@ -239,13 +254,17 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         PwaOptionsChangeTokenSource changeToken,
         PwaConfiguredManifest configured,
         IPwaOfflinePageResolver? offlinePages = null,
-        PwaOfflinePageWatch? watch = null)
+        PwaOfflinePageWatch? watch = null,
+        IPwaIconGenerator? icons = null,
+        PwaIconsWatch? iconsWatch = null)
     {
         _store = store;
         _changeToken = changeToken;
         _configured = configured;
         _offlinePages = offlinePages;
         _watch = watch;
+        _icons = icons;
+        _iconsWatch = iconsWatch;
     }
 
     /// <summary>How long after a skipped or failed read the options are rebuilt to try again.</summary>
@@ -264,6 +283,34 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
         Apply(options.Manifest, stored.Manifest);
         ApplyOfflinePage(options.ServiceWorker, stored.OfflinePage?.DocumentKey);
+        ApplyIcons(options, stored.Icons?.MediaKey);
+    }
+
+    // Generated icons replace the configured ones only when every file is on this server. When they
+    // are not, the configured icons stay and the files are made off this thread, then the options
+    // are rebuilt. A source that cannot be used is ignored, so a dead URL never reaches the manifest.
+    private void ApplyIcons(PwaOptions options, Guid? key)
+    {
+        if (_icons is null) return;
+
+        _iconsWatch?.Watch(key);
+        if (key is not { } mediaKey) return;
+
+        var colour = options.Manifest.BackgroundColor;
+        var found = _icons.Find(mediaKey, colour);
+        if (found.Missing)
+        {
+            _icons.RegenerateInBackground(mediaKey, colour, _changeToken.Fire);
+            return;
+        }
+
+        if (!found.Ok) return;
+
+        options.Manifest.Icons = found.Files
+            .Where(f => f.Purpose != PwaIconPurpose.AppleTouch)
+            .Select(f => new PwaIcon { Src = f.Src, Sizes = f.Sizes, Type = f.Type, Purpose = f.Purpose })
+            .ToList();
+        options.AppleTouchIconUrl = found.Files.FirstOrDefault(f => f.Purpose == PwaIconPurpose.AppleTouch)?.Src;
     }
 
     // A page that no longer resolves is ignored silently and the fallback stays whatever appsettings
