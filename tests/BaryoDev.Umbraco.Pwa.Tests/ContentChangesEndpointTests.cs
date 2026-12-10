@@ -28,6 +28,9 @@ public class ContentChangesEndpointTests
 
     private static Task Tick() => Task.Delay(60);
 
+    // A mark taken from the clock, because the endpoint's own mark sits a few seconds in the past.
+    private static string Now() => DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
     private async Task Unpublish(IContent content)
     {
         var result = await _site.Resolve<IContentPublishingService>()
@@ -48,9 +51,10 @@ public class ContentChangesEndpointTests
         mark.Kind.ShouldBe(DateTimeKind.Utc);
         (DateTime.UtcNow - mark).ShouldBeLessThan(TimeSpan.FromMinutes(1));
 
+        var mark = Now();
         await Tick();
         var published = _site.Publish();
-        var after = await _site.ChangesListingAsync(first.Mark, ContentSyncFixture.UrlOf(published));
+        var after = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(published));
         after.Urls.ShouldNotContain(ContentSyncFixture.UrlOf(existing));
     }
 
@@ -58,7 +62,7 @@ public class ContentChangesEndpointTests
     public async Task A_page_published_after_the_mark_is_listed_and_one_published_before_is_not()
     {
         var before = _site.Publish();
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
 
         await Tick();
         var after = _site.Publish();
@@ -71,22 +75,23 @@ public class ContentChangesEndpointTests
     [Fact]
     public async Task A_second_publish_after_the_next_mark_is_listed_and_the_first_is_not()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var first = _site.Publish();
-        var firstAnswer = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(first));
+        await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(first));
 
+        var nextMark = Now();
         await Tick();
         var second = _site.Publish();
-        var secondAnswer = await _site.ChangesListingAsync(firstAnswer.Mark, ContentSyncFixture.UrlOf(second));
+        var secondAnswer = await _site.ChangesListingAsync(nextMark, ContentSyncFixture.UrlOf(second));
 
         secondAnswer.Urls.ShouldNotContain(ContentSyncFixture.UrlOf(first));
     }
 
     [Fact]
-    public async Task The_newest_publish_is_listed_first()
+    public async Task The_oldest_publish_is_listed_first()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var older = _site.Publish();
         await Tick();
@@ -94,13 +99,13 @@ public class ContentChangesEndpointTests
 
         var answer = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(newer));
 
-        answer.Urls.ShouldBe([ContentSyncFixture.UrlOf(newer), ContentSyncFixture.UrlOf(older)]);
+        answer.Urls.ShouldBe([ContentSyncFixture.UrlOf(older), ContentSyncFixture.UrlOf(newer)]);
     }
 
     [Fact]
     public async Task An_unpublished_page_is_removed()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var keep = _site.Publish();
         var gone = _site.Publish();
@@ -119,7 +124,7 @@ public class ContentChangesEndpointTests
     [Fact]
     public async Task A_trashed_page_is_removed()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var keep = _site.Publish();
         var gone = _site.Publish();
@@ -137,7 +142,7 @@ public class ContentChangesEndpointTests
     [Fact]
     public async Task A_deleted_page_is_removed()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var keep = _site.Publish();
         var gone = _site.Publish();
@@ -155,7 +160,7 @@ public class ContentChangesEndpointTests
     [Fact]
     public async Task A_member_protected_page_is_never_listed_but_its_public_sibling_is()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var open = _site.Publish();
         var secret = _site.Publish();
@@ -180,7 +185,7 @@ public class ContentChangesEndpointTests
     [Fact]
     public async Task A_page_moved_under_a_protected_parent_after_its_publish_is_no_longer_listed_but_a_public_page_is()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var open = _site.Publish();
         var secret = _site.Publish();
@@ -210,7 +215,7 @@ public class ContentChangesEndpointTests
     [Fact]
     public async Task A_page_with_no_url_is_left_out_and_a_public_page_is_listed()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var open = _site.Publish();
         var parent = _site.Publish();
@@ -228,7 +233,7 @@ public class ContentChangesEndpointTests
     {
         // Moves are never tracked, so this is the state left by a move made while the option was
         // off: the row is untouched and only the live path can tell.
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var open = _site.Publish();
         var secret = _site.Publish();
@@ -251,28 +256,29 @@ public class ContentChangesEndpointTests
     }
 
     [Fact]
-    public async Task Rows_that_no_longer_resolve_to_a_page_are_skipped_and_say_there_may_be_more()
+    public async Task Rows_that_no_longer_resolve_to_a_page_are_skipped_and_the_mark_lets_the_caller_reach_the_real_page()
     {
         _site.ClearRows();
-        var mark = (await _site.ChangesAsync()).Mark;
-        await Tick();
+        var since = DateTime.UtcNow.AddMinutes(-1).ToString("O", CultureInfo.InvariantCulture);
+
+        // MaxPages is 3, so 9 rows are read and all of them are older than the real page.
+        for (var i = 0; i < 9; i++) InsertRow(Guid.NewGuid(), DateTime.UtcNow.AddSeconds(-50 + i));
         var real = _site.Publish();
-        await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(real));
 
-        // MaxPages is 3, so 9 rows are read and all of them are newer than the real page.
-        for (var i = 0; i < 9; i++) InsertRow(Guid.NewGuid(), DateTime.UtcNow.AddSeconds(1 + i));
+        var first = await _site.ChangesAsync(since);
+        first.Urls.ShouldBeEmpty();
+        first.Truncated.ShouldBeTrue();
 
-        var answer = await _site.ChangesAsync(mark);
-
-        answer.Urls.ShouldBeEmpty();
-        answer.Truncated.ShouldBeTrue();
+        var second = await _site.ChangesListingAsync(first.Mark, ContentSyncFixture.UrlOf(real));
+        second.Truncated.ShouldBeFalse();
         _site.ClearRows();
     }
 
     [Fact]
-    public async Task More_pages_than_the_cap_lists_the_newest_and_says_it_was_truncated()
+    public async Task More_pages_than_the_cap_are_all_reached_by_calling_again_with_the_mark()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        _site.ClearRows();
+        var since = Now();
         await Tick();
 
         var pages = new List<IContent>();
@@ -282,17 +288,98 @@ public class ContentChangesEndpointTests
             await Tick();
         }
 
-        var answer = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(pages[4]));
+        var first = await _site.ChangesListingAsync(since, ContentSyncFixture.UrlOf(pages[2]));
 
-        answer.Truncated.ShouldBeTrue();
-        answer.Urls.ShouldBe(
-            [ContentSyncFixture.UrlOf(pages[4]), ContentSyncFixture.UrlOf(pages[3]), ContentSyncFixture.UrlOf(pages[2])]);
+        first.Truncated.ShouldBeTrue();
+        first.Urls.ShouldBe(pages.Take(3).Select(ContentSyncFixture.UrlOf).ToList());
+
+        var second = await _site.ChangesListingAsync(first.Mark, ContentSyncFixture.UrlOf(pages[4]));
+
+        second.Truncated.ShouldBeFalse();
+        first.Urls.Concat(second.Urls).Distinct().ShouldBe(
+            pages.Select(ContentSyncFixture.UrlOf).ToList(), ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task Rows_that_share_one_time_across_the_cut_are_not_lost()
+    {
+        _site.ClearRows();
+        var since = DateTime.UtcNow.AddMinutes(-1).ToString("O", CultureInfo.InvariantCulture);
+        var earlier = DateTime.UtcNow.AddSeconds(-30);
+        var shared = DateTime.UtcNow.AddSeconds(-20);
+
+        var pages = new List<IContent>();
+        for (var i = 0; i < 5; i++) pages.Add(_site.Publish());
+        for (var i = 0; i < 5; i++) _site.SetPublishedAt(pages[i].Key, i < 2 ? earlier : shared);
+
+        // The cap falls after the third page, between rows that share a time.
+        var first = await _site.ChangesListingAsync(since, ContentSyncFixture.UrlOf(pages[2]));
+        first.Truncated.ShouldBeTrue();
+
+        var second = await _site.ChangesListingAsync(first.Mark, ContentSyncFixture.UrlOf(pages[4]));
+
+        first.Urls.Concat(second.Urls).Distinct().ShouldBe(
+            pages.Select(ContentSyncFixture.UrlOf).ToList(), ignoreOrder: true);
+        _site.ClearRows();
+    }
+
+    [Fact]
+    public async Task A_page_published_inside_the_overlap_window_before_the_mark_is_listed_again()
+    {
+        _site.ClearRows();
+        var since = DateTime.UtcNow.AddMinutes(-1).ToString("O", CultureInfo.InvariantCulture);
+        var page = _site.Publish();
+
+        var first = await _site.ChangesListingAsync(since, ContentSyncFixture.UrlOf(page));
+        first.Truncated.ShouldBeFalse();
+
+        var again = await _site.ChangesAsync(first.Mark);
+
+        again.Urls.ShouldContain(ContentSyncFixture.UrlOf(page));
+        DateTime.Parse(first.Mark, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
+            .ShouldBeLessThan(DateTime.UtcNow.AddSeconds(-3));
+        _site.ClearRows();
+    }
+
+    [Fact]
+    public async Task A_stale_row_for_a_trashed_page_is_not_listed_but_a_public_page_is()
+    {
+        var mark = Now();
+        await Tick();
+        var keep = _site.Publish();
+        var gone = _site.Publish();
+        await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(gone));
+
+        _site.Resolve<IContentService>().MoveToRecycleBin(gone);
+        _site.HasRow(gone.Key).ShouldBeFalse();
+        InsertRow(gone.Key, DateTime.UtcNow);
+
+        var answer = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(keep));
+
+        _site.HasRow(gone.Key).ShouldBeTrue();
+        answer.Urls.ShouldNotContain(ContentSyncFixture.UrlOf(gone));
+    }
+
+    [Fact]
+    public async Task A_page_under_a_skip_path_is_not_listed_but_a_public_page_is()
+    {
+        var mark = Now();
+        await Tick();
+        var keep = _site.Publish();
+        var skipped = _site.Publish(ContentSyncFixture.SkippedName);
+        var child = _site.Publish(parent: skipped);
+
+        var answer = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(keep));
+
+        _site.HasRow(skipped.Key).ShouldBeTrue();
+        _site.HasRow(child.Key).ShouldBeTrue();
+        answer.Urls.ShouldNotContain(u => u.Contains(ContentSyncFixture.SkippedName));
     }
 
     [Fact]
     public async Task Pages_within_the_cap_are_not_truncated()
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var a = _site.Publish();
         await Tick();
@@ -328,7 +415,7 @@ public class ContentChangesEndpointTests
     [InlineData("9999-01-01T00:00:00Z")]
     public async Task A_future_or_garbage_mark_is_treated_as_no_mark(string since)
     {
-        var mark = (await _site.ChangesAsync()).Mark;
+        var mark = Now();
         await Tick();
         var page = _site.Publish();
         await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(page));

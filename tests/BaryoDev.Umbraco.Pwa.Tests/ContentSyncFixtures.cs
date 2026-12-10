@@ -44,7 +44,12 @@ public class ContentSyncFixture : UmbracoSiteFixture, IAsyncLifetime
         builder.UseSetting("BaryoDev:Pwa:ServiceWorker:ContentSync:Enabled", "true");
         builder.UseSetting("BaryoDev:Pwa:ServiceWorker:ContentSync:MaxPages", "3");
         builder.UseSetting("BaryoDev:Pwa:ServiceWorker:ContentSync:MaxRequestsPerMinute", "0");
+        builder.UseSetting("BaryoDev:Pwa:ServiceWorker:SkipPaths:0", "/umbraco/");
+        builder.UseSetting("BaryoDev:Pwa:ServiceWorker:SkipPaths:1", "/" + SkippedName + "/");
     }
+
+    /// <summary>A page with this name has a URL under a SkipPaths prefix.</summary>
+    public const string SkippedName = "pwa-skipped";
 
     public new async Task InitializeAsync()
     {

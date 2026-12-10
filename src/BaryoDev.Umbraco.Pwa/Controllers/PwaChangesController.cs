@@ -23,7 +23,8 @@ namespace BaryoDev.Umbraco.Pwa.Controllers;
 /// The table the publish handler keeps is only a list of candidates: a node key and a time. Every
 /// rule is checked against the live node at request time, so a stale row can never list a page
 /// that is trashed, moved under a protected parent or without a URL. At most
-/// <c>MaxPages * 3</c> rows are read per request. The response carries no publish times.
+/// <c>MaxPages * 3</c> rows are read per request, oldest first, so a caller that resumes from the
+/// returned mark reaches every row. The response carries no publish times.
 /// </remarks>
 [ApiController]
 [AllowAnonymous]
@@ -34,8 +35,13 @@ public class PwaChangesController : ControllerBase
     private const int MaxPagesCeiling = 50;
 
     // Candidate rows read per request are MaxPages times this, however many pass the checks.
-    // Bounds the work an anonymous caller can cause when the newest publishes are not listable.
+    // Bounds the work an anonymous caller can cause when the rows are not listable.
     private const int CandidateFactor = 3;
+
+    // An answer that consumed every row hands back a mark this far in the past: the handler stamps
+    // a row before its transaction commits and another server's clock can differ. A page listed
+    // twice is harmless.
+    private static readonly TimeSpan Overlap = TimeSpan.FromSeconds(5);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -67,48 +73,72 @@ public class PwaChangesController : ControllerBase
         var sync = _options.CurrentValue.ServiceWorker.ContentSync;
         if (!sync.Enabled) return NotFound();
 
-        // Taken before the query, so a publish landing while it runs is reported again next time
-        // rather than missed.
-        var mark = DateTime.UtcNow;
+        var now = DateTime.UtcNow;
         Response.Headers.CacheControl = "no-store";
 
         var urls = new List<string>();
         var truncated = false;
+        var mark = now - Overlap;
 
-        if (TryReadSince(since, mark, out var floor))
+        if (TryReadSince(since, now, out var floor))
         {
             var max = Math.Clamp(sync.MaxPages, 1, MaxPagesCeiling);
             var limit = max * CandidateFactor;
-            var candidates = Candidates(floor, limit);
 
-            if (candidates.Count > 0)
+            // One row more than the limit is fetched only to learn whether rows remain unread.
+            var rows = Candidates(floor, limit + 1);
+            var read = Math.Min(rows.Count, limit);
+            var consumed = 0;
+
+            if (read > 0)
             {
                 // Variant pages are listed under the default culture only.
                 var culture = await _languages.GetDefaultIsoCodeAsync();
                 var skip = SkipPrefixes();
 
-                foreach (var key in candidates)
+                while (consumed < read && urls.Count < max)
                 {
-                    // A further row once the cap is full means there may be more.
-                    if (urls.Count == max)
-                    {
-                        truncated = true;
-                        break;
-                    }
-
-                    var url = Listable(key, culture, skip);
+                    var url = Listable(rows[consumed].NodeKey, culture, skip);
                     if (url is not null) urls.Add(url);
+                    consumed++;
                 }
-
-                if (candidates.Count == limit) truncated = true;
             }
+
+            truncated = consumed < rows.Count;
+            if (truncated) mark = ResumePoint(rows, consumed);
+
+            // Never earlier than the caller's own mark.
+            if (mark < floor) mark = floor;
         }
 
         var body = JsonSerializer.Serialize(
-            new { mark = mark.ToString("O", CultureInfo.InvariantCulture), urls, truncated },
+            new
+            {
+                mark = DateTime.SpecifyKind(mark, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture),
+                urls,
+                truncated,
+            },
             Json);
 
         return Content(body, "application/json");
+    }
+
+    // The latest time the caller can resume from without skipping a row. Rows often share one time,
+    // because a publish with descendants stamps them together, so a time that an unread row also
+    // has is not usable and the previous distinct time is taken. When every consumed row shares the
+    // time of the first unread one there is nothing earlier to step back to, and the mark becomes
+    // that time anyway: the alternative is answering the same rows forever. Unread rows at that
+    // exact time are then not reported.
+    private static DateTime ResumePoint(List<PwaContentChangeDto> rows, int consumed)
+    {
+        var firstUnread = rows[consumed].PublishedAt;
+
+        for (var i = consumed - 1; i >= 0; i--)
+        {
+            if (rows[i].PublishedAt < firstUnread) return rows[i].PublishedAt;
+        }
+
+        return rows[consumed - 1].PublishedAt;
     }
 
     // A missing, unparseable or future mark means the caller has none. Older than the look-back
@@ -133,7 +163,7 @@ public class PwaChangesController : ControllerBase
         return true;
     }
 
-    private List<Guid> Candidates(DateTime floor, int limit)
+    private List<PwaContentChangeDto> Candidates(DateTime floor, int limit)
     {
         using var scope = _scopeProvider.CreateScope(autoComplete: true);
 
@@ -141,11 +171,10 @@ public class PwaChangesController : ControllerBase
             .Select<PwaContentChangeDto>()
             .From<PwaContentChangeDto>()
             .Where<PwaContentChangeDto>(x => x.PublishedAt > floor)
-            .OrderByDescending<PwaContentChangeDto>(x => x.PublishedAt);
+            .OrderBy<PwaContentChangeDto>(x => x.PublishedAt)
+            .OrderBy<PwaContentChangeDto>(x => x.Id);
 
-        return scope.Database.SkipTake<PwaContentChangeDto>(0, limit, sql)
-            .Select(r => r.NodeKey)
-            .ToList();
+        return scope.Database.SkipTake<PwaContentChangeDto>(0, limit, sql);
     }
 
     private string[] SkipPrefixes()

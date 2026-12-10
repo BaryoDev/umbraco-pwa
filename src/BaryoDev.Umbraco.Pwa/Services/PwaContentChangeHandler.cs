@@ -38,52 +38,37 @@ internal sealed class PwaContentChangeHandler :
         _logger = logger;
     }
 
-    public void Handle(ContentPublishedNotification notification)
-    {
-        if (!Enabled) return;
+    public void Handle(ContentPublishedNotification notification) =>
+        Run(
+            () => notification.PublishedEntities.Select(c => c.Key).Distinct().ToList(),
+            (scope, keys) =>
+            {
+                var now = DateTime.UtcNow;
+                foreach (var key in keys) Upsert(scope, key, now);
+            });
 
-        var keys = notification.PublishedEntities.Select(c => c.Key).Distinct().ToList();
+    public void Handle(ContentUnpublishedNotification notification) =>
+        Run(() => notification.UnpublishedEntities.Select(c => c.Key).Distinct().ToList(), Remove);
 
-        Run(scope =>
-        {
-            var now = DateTime.UtcNow;
-            foreach (var key in keys) Upsert(scope, key, now);
-        });
-    }
+    public void Handle(ContentMovedToRecycleBinNotification notification) =>
+        Run(() => notification.MoveInfoCollection.Select(m => m.Entity.Key).Distinct().ToList(), Remove);
 
-    public void Handle(ContentUnpublishedNotification notification)
-    {
-        if (!Enabled) return;
+    public void Handle(ContentDeletedNotification notification) =>
+        Run(() => notification.DeletedEntities.Select(c => c.Key).Distinct().ToList(), Remove);
 
-        var keys = notification.UnpublishedEntities.Select(c => c.Key).Distinct().ToList();
-        Run(scope => Remove(scope, keys));
-    }
-
-    public void Handle(ContentMovedToRecycleBinNotification notification)
-    {
-        if (!Enabled) return;
-
-        var keys = notification.MoveInfoCollection.Select(m => m.Entity.Key).Distinct().ToList();
-        Run(scope => Remove(scope, keys));
-    }
-
-    public void Handle(ContentDeletedNotification notification)
-    {
-        if (!Enabled) return;
-
-        var keys = notification.DeletedEntities.Select(c => c.Key).Distinct().ToList();
-        Run(scope => Remove(scope, keys));
-    }
-
-    private bool Enabled => _options.CurrentValue.ServiceWorker.ContentSync.Enabled;
-
-    private void Run(Action<IScope> work)
+    // Reading the option and the keys is inside the try too. The scope is created with
+    // autoComplete because a nested scope left uncompleted by a failure marks the editor's own
+    // transaction for rollback. Two servers inserting the same node key at once make the loser
+    // throw on the unique index: that lands here, and the next publish updates the row.
+    private void Run(Func<List<Guid>> readKeys, Action<IScope, List<Guid>> work)
     {
         try
         {
-            using var scope = _scopeProvider.CreateScope();
-            work(scope);
-            scope.Complete();
+            if (!_options.CurrentValue.ServiceWorker.ContentSync.Enabled) return;
+
+            var keys = readKeys();
+            using var scope = _scopeProvider.CreateScope(autoComplete: true);
+            work(scope, keys);
         }
         catch (Exception ex)
         {

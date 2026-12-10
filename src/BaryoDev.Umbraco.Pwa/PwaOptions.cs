@@ -455,9 +455,9 @@ public class PwaContentSyncOptions
     public int MinIntervalHours { get; set; } = 24;
 
     /// <summary>
-    /// The most page paths one answer lists, clamped to 1 to 50. When more changed, the newest are
-    /// listed and the answer says it was truncated, which means there may be more. At most three
-    /// times this many recent rows are read per request.
+    /// The most page paths one answer lists, clamped to 1 to 50. When more changed, the oldest are
+    /// listed and the answer says it was truncated: call again with its mark for the rest. At most
+    /// three times this many rows are read per request.
     /// </summary>
     public int MaxPages { get; set; } = 20;
 
