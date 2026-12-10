@@ -145,9 +145,14 @@ internal sealed class PwaOfflinePageWatch
     // Rebuilds here at once, then once more shortly after: Umbraco's own published content and URL
     // caches may not have caught up with the notification when it arrives. Other servers are told the
     // way a save tells them.
+    internal int Seen;
+    internal int Fired;
+
     public void Changed(IEnumerable<IEntity> entities)
     {
+        Interlocked.Increment(ref Seen);
         if (!Concerns(entities)) return;
+        Interlocked.Increment(ref Fired);
 
         _changeToken.Fire();
         try

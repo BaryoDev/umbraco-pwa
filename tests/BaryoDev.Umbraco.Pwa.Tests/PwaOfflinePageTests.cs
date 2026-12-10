@@ -199,7 +199,11 @@ public class PwaOfflinePageTests : IDisposable
             worker = await WorkerAsync();
         }
 
-        condition(worker).ShouldBeTrue("the worker never reached the expected state");
+        var watch = _site.Resolve<PwaOfflinePageWatch>();
+        var current = _site.Resolve<Microsoft.Extensions.Options.IOptionsMonitor<PwaOptions>>().CurrentValue.ServiceWorker.NavigationFallback;
+        condition(worker).ShouldBeTrue(
+            $"the worker never reached the expected state: seen={watch.Seen} fired={watch.Fired} options={current} " +
+            $"worker={worker.Split('\n').FirstOrDefault(l => l.Contains("NAV_FALLBACK ="))}");
     }
 
     private async Task WaitForPage(IEntitySlim node)
