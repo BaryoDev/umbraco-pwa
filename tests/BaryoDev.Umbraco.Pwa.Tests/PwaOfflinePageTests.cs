@@ -89,15 +89,23 @@ public class PwaOfflinePageTests : IDisposable
     private void EnsureType()
     {
         var types = _site.Resolve<IContentTypeService>();
-        if (types.Get(TypeAlias) is not null) return;
-
-        var type = new ContentType(_site.Resolve<IShortStringHelper>(), -1)
+        if (types.Get(TypeAlias) is null)
         {
-            Alias = TypeAlias,
-            Name = "PWA offline test",
-            AllowedAsRoot = true,
-        };
-        types.CreateAsync(type, Constants.Security.SuperUserKey).GetAwaiter().GetResult().Success.ShouldBeTrue();
+            var type = new ContentType(_site.Resolve<IShortStringHelper>(), -1)
+            {
+                Alias = TypeAlias,
+                Name = "PWA offline test",
+                AllowedAsRoot = true,
+            };
+            types.CreateAsync(type, Constants.Security.SuperUserKey).GetAwaiter().GetResult().Success.ShouldBeTrue();
+        }
+
+        // Pages of this type can sit under each other, for the tests that need a parent.
+        var saved = types.Get(TypeAlias)!;
+        if (saved.AllowedContentTypes?.Any(t => t.Key == saved.Key) == true) return;
+
+        saved.AllowedContentTypes = [new ContentTypeSort(saved.Key, 0, TypeAlias)];
+        types.UpdateAsync(saved, Constants.Security.SuperUserKey).GetAwaiter().GetResult().Success.ShouldBeTrue();
     }
 
     // Content is written through the editing and publishing services and read through the entity
