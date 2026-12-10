@@ -233,6 +233,7 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
 
         checks.Add(ScreenshotsCheck(m));
         checks.Add(ShortcutsCheck(m));
+        checks.Add(ShareTargetCheck(m));
 
         checks.Add(new PwaCheck
         {
@@ -388,6 +389,63 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
             Detail = notes.Count == 0
                 ? "Every shortcut has a name, a url and a 96x96 or larger icon."
                 : string.Join("; ", notes) + ". Fix BaryoDev:Pwa:Manifest:Shortcuts.",
+        };
+    }
+
+    /// <summary>Advisory: names a share target left out of the manifest, or one that would share nothing.</summary>
+    private static PwaCheck ShareTargetCheck(PwaManifestOptions m)
+    {
+        const string iosNote = "iOS does not support share targets";
+
+        if (m.ShareTarget is not { } t)
+        {
+            return new PwaCheck
+            {
+                Name = "Share target",
+                Passed = true,
+                Advisory = true,
+                Detail = "Optional. None configured. Add one in BaryoDev:Pwa:Manifest:ShareTarget. "
+                    + iosNote + ".",
+            };
+        }
+
+        var notes = new List<string>();
+        var action = t.Action?.Trim();
+        var method = PwaAssetGenerator.CleanShareMethod(t.Method);
+        var actionValid = PwaAssetGenerator.IsValidShareAction(action);
+
+        if (!actionValid)
+            notes.Add("Action must be a path on this site starting with one '/', with no scheme and no '//', "
+                + "so the share target was left out of the manifest");
+        else if (IsOutsideScope(action!, m.Scope))
+            notes.Add("Action is outside Manifest.Scope '" + m.Scope + "'");
+
+        if (method is null)
+            notes.Add("Method must be GET or POST, so the share target was left out of the manifest");
+
+        var declared = (t.Files ?? new()).Count(f => f is not null);
+        var validFiles = PwaAssetGenerator.ValidShareFiles(t).Count;
+        var hasFiles = validFiles > 0;
+        if (declared > validFiles)
+            notes.Add("a file entry needs a Name and at least one Accept value");
+        if (hasFiles && method == "GET")
+            notes.Add("Files are declared with Method GET, and files need POST, so they were left out of the manifest");
+
+        var p = t.Params ?? new();
+        var hasParams = !string.IsNullOrWhiteSpace(p.Title)
+            || !string.IsNullOrWhiteSpace(p.Text)
+            || !string.IsNullOrWhiteSpace(p.Url);
+        if (!hasParams && !hasFiles)
+            notes.Add("no Params and no Files are declared, so nothing would be shared");
+
+        return new PwaCheck
+        {
+            Name = "Share target",
+            Passed = notes.Count == 0,
+            Advisory = true,
+            Detail = notes.Count == 0
+                ? "Share target is configured. " + iosNote + "."
+                : string.Join("; ", notes) + ". Fix BaryoDev:Pwa:Manifest:ShareTarget. " + iosNote + ".",
         };
     }
 
