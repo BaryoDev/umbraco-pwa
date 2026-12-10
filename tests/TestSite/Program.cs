@@ -269,10 +269,35 @@ if (builder.Configuration["PwaTestHooks"] == "true")
 
     app.MapGet("/test-hooks/stub-since",() => Results.Json(SyncHooks.StubSince));
 
-    app.MapGet("/sync-stub/{name}", (string name) =>
-        name == "boom"
-            ? Results.Text("boom", statusCode: 500)
-            : Results.Text($"<!doctype html><html><body><h1>stub page {name}</h1></body></html>", "text/html; charset=utf-8"));
+    app.MapGet("/sync-stub/{name}", (string name, HttpContext context) =>
+    {
+        switch (name)
+        {
+            case "boom":
+                return Results.Text("boom", statusCode: 500);
+            case "busy":
+                return Results.Text("busy", statusCode: 429);
+            case "private":
+                context.Response.Headers.CacheControl = "private";
+                break;
+            case "vary":
+                context.Response.Headers.Vary = "Cookie";
+                break;
+            case "cookie":
+                return Results.Text(
+                    "<!doctype html><html><body>cookie header: ["
+                        + context.Request.Headers.Cookie.ToString() + "]</body></html>",
+                    "text/html; charset=utf-8");
+            case "big":
+                return Results.Text(new string('x', 1_500_000), "text/html; charset=utf-8");
+        }
+
+        // Pages named fat-* are large enough that a handful exceed the run budget.
+        if (name.StartsWith("fat-", StringComparison.Ordinal))
+            return Results.Text("<!doctype html><html><body>" + new string('x', 900_000) + "</body></html>", "text/html; charset=utf-8");
+
+        return Results.Text($"<!doctype html><html><body><h1>stub page {name}</h1></body></html>", "text/html; charset=utf-8");
+    });
 
     // The worker as it is with ContentSync on, asking the stub instead of the real endpoint.
     app.MapGet("/sync-stub-sw.js", (IPwaAssetGenerator generator) =>

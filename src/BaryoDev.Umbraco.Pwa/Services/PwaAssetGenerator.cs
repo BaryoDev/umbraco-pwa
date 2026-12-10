@@ -703,6 +703,8 @@ const SYNC_URL = {{J(changesUrl)}};
 const SYNC_MAX_PAGES = {{maxPages.ToString(CultureInfo.InvariantCulture)}};
 const SYNC_PAGE_BYTES = 1048576;
 const SYNC_RUN_BYTES = 4194304;
+const SYNC_LIST_BYTES = 65536;
+const SYNC_FETCH_MS = 10000;
 const SYNC_KEY = new URL("/__baryodev-pwa-sync", self.location.origin).href;
 // What a navigation sends, so a cached page is found by one whose Vary names Accept.
 const SYNC_ACCEPT =
@@ -734,34 +736,62 @@ function writeMark(mark) {
     .catch(() => {});
 }
 
-// Resolves true when the page is settled, false when a later run should try it again.
+// Settled means cached or never cacheable. Anything transient is unsettled and keeps the old mark.
+const SYNC_SETTLED = 0;
+const SYNC_RETRY = 1;
+const SYNC_STOP = 2;
+
+function syncSignal() {
+  return typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(SYNC_FETCH_MS) : undefined;
+}
+
+// Resolves a Blob, or null once the body is known to exceed cap. Stops reading as soon as it does.
+async function readCapped(resp, cap) {
+  if (Number(resp.headers.get("Content-Length")) > cap) return null;
+  if (!resp.body || typeof resp.body.getReader !== "function") {
+    const whole = await resp.blob();
+    return whole.size > cap ? null : whole;
+  }
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return new Blob(chunks);
+}
+
 async function syncPage(u, run) {
-  if (typeof u !== "string" || !u.startsWith("/") || u.startsWith("//")) return true;
+  if (typeof u !== "string" || !u.startsWith("/") || u.startsWith("//")) return SYNC_SETTLED;
   const url = new URL(u, self.location.origin);
-  if (url.origin !== self.location.origin) return true;
+  if (url.origin !== self.location.origin) return SYNC_SETTLED;
 
   const path = normalisePath(url.pathname);
-  if (isSkipped(path) || path.startsWith(API_PREFIX)) return true;
+  if (isSkipped(path) || path.startsWith(API_PREFIX)) return SYNC_SETTLED;
 
   // Omitted credentials, so a signed-in member's variant of a page is never what gets cached.
   const req = new Request(url.href, { credentials: "omit", headers: { Accept: SYNC_ACCEPT } });
+  let blob;
   let resp;
   try {
-    resp = await fetch(req);
+    resp = await fetch(req, { signal: syncSignal() });
+    if (resp.status >= 500 || resp.status === 408 || resp.status === 425 || resp.status === 429) return SYNC_RETRY;
+    if (!storable(resp)) return SYNC_SETTLED;
+    blob = await readCapped(resp, SYNC_PAGE_BYTES);
   } catch (e) {
-    return false;
+    return SYNC_RETRY;
   }
-  if (resp.status >= 500) return false;
-  if (!storable(resp)) return true;
-  if (Number(resp.headers.get("Content-Length")) > SYNC_PAGE_BYTES) return true;
-
-  let blob;
-  try {
-    blob = await resp.blob();
-  } catch (e) {
-    return false;
-  }
-  if (blob.size > SYNC_PAGE_BYTES || run.bytes + blob.size > SYNC_RUN_BYTES) return true;
+  // A page over its own budget will never fit, so it is settled.
+  if (!blob) return SYNC_SETTLED;
+  // Not stored, and the endpoint will not list it again once the mark moves, so the run stops here.
+  if (run.bytes + blob.size > SYNC_RUN_BYTES) return SYNC_STOP;
 
   // Fetch exposes the decoded body, so these headers would describe bytes that are not stored.
   const headers = new Headers(resp.headers);
@@ -773,7 +803,7 @@ async function syncPage(u, run) {
   } catch (e) {
     // A refused write is not worth holding the mark back for.
   }
-  return true;
+  return SYNC_SETTLED;
 }
 
 async function sync() {
@@ -782,16 +812,22 @@ async function sync() {
     const resp = await fetch(SYNC_URL + (stored ? "?since=" + encodeURIComponent(stored) : ""), {
       credentials: "omit",
       cache: "no-store",
+      signal: syncSignal(),
     });
     if (resp.status !== 200) return;
 
-    const body = await resp.json();
-    if (!body || typeof body.mark !== "string" || body.mark.length === 0 || !Array.isArray(body.urls)) return;
+    const raw = await readCapped(resp, SYNC_LIST_BYTES);
+    if (!raw) return;
+    const body = JSON.parse(await raw.text());
+    if (!body || typeof body.mark !== "string" || body.mark.length === 0 || body.mark.length >= 200 || !Array.isArray(body.urls)) return;
 
     const run = { bytes: 0 };
-    let settled = true;
+    // A list longer than this worker's cap leaves a tail it never sees, so the mark must not move.
+    let settled = body.urls.length <= SYNC_MAX_PAGES;
     for (const u of body.urls.slice(0, SYNC_MAX_PAGES)) {
-      if (!(await syncPage(u, run))) settled = false;
+      const outcome = await syncPage(u, run);
+      if (outcome === SYNC_STOP) return;
+      if (outcome === SYNC_RETRY) settled = false;
     }
     if (settled) await writeMark(body.mark);
   } catch (e) {

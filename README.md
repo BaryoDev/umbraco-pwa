@@ -440,19 +440,30 @@ With `ContentSync:Enabled` on, the generated worker also handles a `periodicsync
 
 1. reads the last mark it stored (in the `-meta` cache; it is a time the server chose and identifies
    no one) and asks the changes endpoint, sending `since` only when it has a mark. Credentials are
-   omitted and the browser's HTTP cache is bypassed. Any answer other than `200`, or a network error,
-   ends the run and leaves the mark as it was;
+   omitted and the browser's HTTP cache is bypassed. Any answer other than `200`, a network error, a
+   list over 64 KB or a mark that is not 1 to 199 characters ends the run and leaves the mark as it was;
 2. takes at most `MaxPages` URLs, and skips any that are not a path on the site, are under the
    backoffice, the API prefix or `SkipPaths`, which is the same rule navigations use;
 3. fetches each page without credentials, so a signed-in member's version is never what is cached,
    and stores it only when a navigation would have: `200`, not `no-store` or `private`, no `Vary: Cookie`,
-   not redirected. Pages are stored in the cache navigations read from, so an offline visit to that
-   URL is answered from it;
-4. stops storing at 1 MB for a page and 4 MB for a run. A page over budget is skipped, not an error.
+   not redirected. Pages are stored in the cache navigations read from, under the exact URL listed, so
+   an offline navigation finds a synced page only by that exact URL;
+4. limits a page to 1 MB and a run to 4 MB. The size is checked before the body is buffered, from
+   `Content-Length` when present and otherwise while reading, which is cancelled once over the limit.
 
-A `404`, a `410`, a page that is not storable and a skipped or over-budget page count as done. A
-network error or a `5xx` on any page means the run did not finish, the old mark is kept and the next run
-asks again. Otherwise the returned mark is stored. Nothing is logged.
+Every fetch, the endpoint and each page, is cut off after 10 seconds where the browser supports
+`AbortSignal.timeout`. A page that times out is retried by a later run, and the pages after it are
+still tried.
+
+The mark moves only when every listed page is either stored or will never be cacheable. These
+outcomes count as never cacheable and let the mark move: a `404`, a `410` or any other `4xx` except
+those below, a response a navigation would not store, a path the worker skips, and a single page over 1 MB.
+These keep the old mark: a network error or timeout, a `5xx`, a `408`, `425` or `429`, a list longer
+than the worker's `MaxPages` (an older worker after the option was raised; the first `MaxPages`
+are still processed), and a run that reaches the 4 MB budget (it stops there, and the next run starts
+from the same mark, gets the same pages and refreshes the ones already stored). A page that keeps
+failing therefore holds the mark until it succeeds or ages out of the endpoint's 30 day window.
+Nothing is logged.
 
 Registering the periodic sync from the page is not part of this change and comes with the next one, so
 until then no browser sends the event.

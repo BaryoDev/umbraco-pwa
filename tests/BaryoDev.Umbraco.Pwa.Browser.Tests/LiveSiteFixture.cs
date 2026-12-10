@@ -238,7 +238,9 @@ public class LiveSiteFixture : IAsyncLifetime
         // published content does not reliably serve the root, and a fallback that will not fetch
         // is correctly not cached, so the tests would fail for a reason that is not the worker's.
         env["BaryoDev__Pwa__ServiceWorker__NavigationFallback"] = Fallback;
-        // On for the content sync tests. The worker with it off is built by the test site on demand.
+        // On for the content sync tests. Every browser test now runs the worker with the sync block
+        // appended; the generator test pins that the off worker has no such block. The worker with
+        // it off is built by the test site on demand.
         env["BaryoDev__Pwa__ServiceWorker__ContentSync__Enabled"] = "true";
         env["BaryoDev__Pwa__ServiceWorker__ContentSync__MaxRequestsPerMinute"] = "0";
         env["PwaTestHooks"] = "true";

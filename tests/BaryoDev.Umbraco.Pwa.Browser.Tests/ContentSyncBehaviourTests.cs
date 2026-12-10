@@ -122,6 +122,109 @@ public class ContentSyncBehaviourTests
     }
 
     [Fact]
+    public async Task A_private_page_and_a_page_varying_on_cookie_are_not_cached_while_a_public_page_is()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+
+        await StubUrls("/sync-stub/private", "/sync-stub/vary", "/sync-stub/public");
+        await Dispatch(worker);
+        await WaitFor(async () => (await ShellKeys(worker.Page)).Contains("/sync-stub/public"));
+        await WaitFor(async () => await Mark(worker.Page) == "stub-1");
+
+        var keys = await ShellKeys(worker.Page);
+        keys.ShouldNotContain("/sync-stub/private");
+        keys.ShouldNotContain("/sync-stub/vary");
+    }
+
+    [Fact]
+    public async Task A_synced_page_is_fetched_without_the_browsers_cookies()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+        await worker.Page.Context.AddCookiesAsync(new[]
+        {
+            new Cookie { Name = "member", Value = "secret", Url = _site.BaseUrl },
+        });
+
+        await StubUrls("/sync-stub/cookie");
+        await Dispatch(worker);
+        await WaitFor(async () => (await ShellKeys(worker.Page)).Contains("/sync-stub/cookie"));
+
+        var body = await CachedBody(worker.Page, "/sync-stub/cookie");
+        body.ShouldContain("cookie header: []");
+        body.ShouldNotContain("secret");
+    }
+
+    [Fact]
+    public async Task A_page_over_one_megabyte_is_not_cached_and_the_mark_still_moves()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+
+        await StubUrls("/sync-stub/big", "/sync-stub/small");
+        await Dispatch(worker);
+        await WaitFor(async () => (await ShellKeys(worker.Page)).Contains("/sync-stub/small"));
+        await WaitFor(async () => await Mark(worker.Page) == "stub-1");
+
+        (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/big");
+    }
+
+    [Fact]
+    public async Task A_run_over_four_megabytes_keeps_the_mark_and_a_later_run_finishes()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+        await Seed(worker);
+
+        await StubUrls("/sync-stub/fat-1", "/sync-stub/fat-2", "/sync-stub/fat-3", "/sync-stub/fat-4", "/sync-stub/fat-5");
+        await Dispatch(worker);
+        await WaitFor(async () => (await ShellKeys(worker.Page)).Contains("/sync-stub/fat-4"));
+        await Task.Delay(1500);
+
+        (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/fat-5");
+        (await Mark(worker.Page)).ShouldBe("stub-1");
+
+        await StubUrls("/sync-stub/fat-5");
+        await Dispatch(worker);
+        await WaitFor(async () => await Mark(worker.Page) == "stub-3");
+        (await ShellKeys(worker.Page)).ShouldContain("/sync-stub/fat-5");
+    }
+
+    [Fact]
+    public async Task A_page_answering_429_leaves_the_mark_unchanged_while_a_public_page_is_cached()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+        await Seed(worker);
+
+        await StubUrls("/sync-stub/busy", "/sync-stub/after");
+        await Dispatch(worker);
+        await WaitFor(async () => (await ShellKeys(worker.Page)).Contains("/sync-stub/after"));
+        await Task.Delay(1000);
+
+        (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/busy");
+        (await Mark(worker.Page)).ShouldBe("stub-1");
+    }
+
+    [Fact]
+    public async Task A_list_longer_than_the_worker_page_cap_leaves_the_mark_unchanged()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+        await Seed(worker);
+
+        // The test site's cap is the default of 20.
+        await StubUrls(Enumerable.Range(1, 21).Select(i => "/sync-stub/p" + i).ToArray());
+        await Dispatch(worker);
+        await WaitFor(async () => (await ShellKeys(worker.Page)).Contains("/sync-stub/p20"));
+        await Task.Delay(1000);
+
+        (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/p21");
+        (await Mark(worker.Page)).ShouldBe("stub-1");
+    }
+
+    [Fact]
     public async Task With_content_sync_off_the_event_does_nothing_and_no_request_is_made()
     {
         await Prepare();
@@ -171,6 +274,19 @@ public class ContentSyncBehaviourTests
 
         return new Worker(page, cdp, id!);
     }
+
+    // Stores a first mark so a later "unchanged" is distinguishable from "never written".
+    private async Task Seed(Worker worker)
+    {
+        await StubUrls("/sync-stub/seed");
+        await Dispatch(worker);
+        await WaitFor(async () => await Mark(worker.Page) == "stub-1");
+    }
+
+    private static Task<string> CachedBody(IPage page, string path) =>
+        page.EvaluateAsync<string>(
+            "async ([n, p]) => await (await (await caches.open(n)).match(new URL(p, location.origin).href)).text()",
+            new[] { LiveSiteFixture.ShellCache, path });
 
     private Task Dispatch(Worker worker) =>
         worker.Cdp.SendAsync(
