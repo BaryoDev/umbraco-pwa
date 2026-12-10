@@ -423,4 +423,47 @@ public class PwaServiceWorkerOptions
     /// scripts you trust.
     /// </remarks>
     public List<string> ImportScripts { get; set; } = new();
+
+    /// <summary>
+    /// The "what changed since I last looked" endpoint. Off by default.
+    /// </summary>
+    public PwaContentSyncOptions ContentSync { get; set; } = new();
+}
+
+/// <summary>
+/// Lets a browser ask which published pages changed since it last asked, at
+/// <c>GET /umbraco/pwa/api/changes</c>. Off by default.
+/// </summary>
+/// <remarks>
+/// The answer is a list of public page paths and an opaque mark to send back next time. It never
+/// includes protected, unpublished or trashed content, and carries no publish times. The service
+/// worker side comes in a following change: nothing calls the endpoint yet.
+/// </remarks>
+public class PwaContentSyncOptions
+{
+    /// <summary>
+    /// Turns the endpoint on, and with it the recording of publishes it answers from. When off the
+    /// endpoint answers 404 and nothing is recorded.
+    /// </summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>
+    /// The shortest interval, in hours, a browser should wait between asking. It is advice for the
+    /// client and the server does not enforce it: the request limit is
+    /// <see cref="MaxRequestsPerMinute"/>.
+    /// </summary>
+    public int MinIntervalHours { get; set; } = 24;
+
+    /// <summary>
+    /// The most page paths one answer lists, clamped to 1 to 50. When more changed, the newest are
+    /// listed and the answer says it was truncated.
+    /// </summary>
+    public int MaxPages { get; set; } = 20;
+
+    /// <summary>
+    /// The most requests one caller can make to the endpoint per minute before it answers 429. The
+    /// caller is the address, or the /64 prefix for IPv6, and is never stored. Zero turns the limit
+    /// off.
+    /// </summary>
+    public int MaxRequestsPerMinute { get; set; } = 30;
 }

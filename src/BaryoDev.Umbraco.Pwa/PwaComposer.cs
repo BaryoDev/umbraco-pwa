@@ -59,6 +59,13 @@ public class PwaComposer : IComposer
         // be a limiter that never limits.
         builder.Services.AddSingleton<Controllers.PwaReportRateLimitFilter>();
 
+        builder.Services.AddSingleton<Controllers.PwaChangesRateLimitFilter>();
+
+        builder.AddNotificationHandler<ContentPublishedNotification, PwaContentChangeHandler>();
+        builder.AddNotificationHandler<ContentUnpublishedNotification, PwaContentChangeHandler>();
+        builder.AddNotificationHandler<ContentMovedToRecycleBinNotification, PwaContentChangeHandler>();
+        builder.AddNotificationHandler<ContentDeletedNotification, PwaContentChangeHandler>();
+
         builder.AddNotificationAsyncHandler<UmbracoApplicationStartingNotification, PwaMigrationHandler>();
         builder.AddNotificationHandler<UmbracoApplicationStartingNotification, PwaSettingsStartupHandler>();
         builder.AddNotificationAsyncHandler<UmbracoApplicationStartedNotification, PwaOneShotCheckHandler>();

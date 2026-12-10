@@ -342,6 +342,7 @@ installed this, on what" without becoming a record of who visited.
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/installs/retention` | Settings section |
 | `GET` | `/umbraco/management/api/v1/baryodev/pwa/readiness` | Settings section |
 | `GET` | `/manifest.webmanifest`, `/sw.js`, `/baryodev-pwa.js` | anonymous |
+| `GET` | `/umbraco/pwa/api/changes?since=` | anonymous, off by default (404 until `ServiceWorker:ContentSync:Enabled`) |
 
 If the browser blocks both `localStorage` and `sessionStorage`, the client sends no report, because there is no way to keep one id across page loads.
 
@@ -349,6 +350,35 @@ A well-formed report always returns `202` with no body, whether it was stored or
 is best-effort telemetry, so a client should never retry over it, and an answer that varied with
 the report's content would let an anonymous caller probe which device ids exist. Malformed
 requests are rejected on shape: `400`, `415` or `413`.
+
+## Content changes endpoint
+
+`ServiceWorker:ContentSync:Enabled` turns on `GET /umbraco/pwa/api/changes?since=<mark>`, which tells
+a browser which public pages were published since it last asked. It is off by default, and while it is
+off the endpoint answers `404` and nothing is recorded. Nothing calls it yet: the worker side comes in a
+following change.
+
+```json
+{ "mark": "2026-01-15T09:30:00.0000000Z", "urls": ["/news/spring-update/"], "truncated": false }
+```
+
+- **`mark`** is the server's time when it answered, opaque to the caller. Send it back as `since` next
+  time. A request with no `since`, or one that is unparseable or in the future, gets no URLs and a new
+  mark, and a `since` older than 30 days counts as 30 days.
+- **`urls`** are paths on the site, newest publish first, at most `MaxPages` (default 20, never more
+  than 50). `truncated` is true when more had changed. HTML pages only.
+- **Never returned:** unpublished or trashed pages, pages behind Umbraco public access (the page or any
+  ancestor), pages without a template, pages with no URL, anything under the backoffice or a
+  `ServiceWorker:SkipPaths` entry, and publish times. Variant pages are listed under the default
+  culture's URL only. A page whose URL depends on an assigned domain is left out.
+- **Recording:** a publish writes one row (node key and UTC time) to `BaryoDevPwaContentChange`. Unpublish,
+  trash and delete remove it, and rows older than 30 days are deleted daily. No visitor data is kept.
+- **Limits:** `MaxRequestsPerMinute` (default 30) per caller, then `429` with `Retry-After`. The
+  response is `Cache-Control: no-store`. `MinIntervalHours` (default 24) is advice for the client.
+
+```json
+{ "BaryoDev": { "Pwa": { "ServiceWorker": { "ContentSync": { "Enabled": true } } } } }
+```
 
 ## An install page you can link to
 

@@ -13,6 +13,17 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
         [Microsoft.AspNetCore.Mvc.HttpGet("/sw.js")]
         public Microsoft.AspNetCore.Mvc.IActionResult ServiceWorker() { }
     }
+    [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+    [Microsoft.AspNetCore.Mvc.ApiController]
+    [Microsoft.AspNetCore.Mvc.Route("umbraco/pwa/api")]
+    public class PwaChangesController : Microsoft.AspNetCore.Mvc.ControllerBase
+    {
+        public PwaChangesController(Microsoft.Extensions.Options.IOptionsMonitor<BaryoDev.Umbraco.Pwa.PwaOptions> options, Microsoft.Extensions.Options.IOptionsMonitor<Umbraco.Cms.Core.Configuration.Models.RequestHandlerSettings> requestHandler, Umbraco.Cms.Infrastructure.Scoping.IScopeProvider scopeProvider, Umbraco.Cms.Core.Services.IContentService contentService, Umbraco.Cms.Core.Services.IPublicAccessService publicAccess, Umbraco.Cms.Core.Services.IDocumentUrlService documentUrls, Umbraco.Cms.Core.Services.ILanguageService languages) { }
+        [Microsoft.AspNetCore.Mvc.HttpGet("changes")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(200)]
+        [Microsoft.AspNetCore.Mvc.ServiceFilter(typeof(BaryoDev.Umbraco.Pwa.Controllers.PwaChangesRateLimitFilter))]
+        public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Changes(string? since) { }
+    }
     [Asp.Versioning.ApiVersion("1.0")]
     [Microsoft.AspNetCore.Authorization.Authorize(Policy="SectionAccessSettings")]
     [Microsoft.AspNetCore.Mvc.ApiExplorerSettings(GroupName="PWA")]
@@ -283,6 +294,14 @@ namespace BaryoDev.Umbraco.Pwa
         public PwaComposer() { }
         public void Compose(Umbraco.Cms.Core.DependencyInjection.IUmbracoBuilder builder) { }
     }
+    public class PwaContentSyncOptions
+    {
+        public PwaContentSyncOptions() { }
+        public bool Enabled { get; set; }
+        public int MaxPages { get; set; }
+        public int MaxRequestsPerMinute { get; set; }
+        public int MinIntervalHours { get; set; }
+    }
     public class PwaIcon
     {
         public PwaIcon() { }
@@ -362,6 +381,7 @@ namespace BaryoDev.Umbraco.Pwa
         public PwaServiceWorkerOptions() { }
         public string ApiPrefix { get; set; }
         public string CachePrefix { get; set; }
+        public BaryoDev.Umbraco.Pwa.PwaContentSyncOptions ContentSync { get; set; }
         public System.Collections.Generic.List<string> ImportScripts { get; set; }
         public string NavigationFallback { get; set; }
         public System.Collections.Generic.List<string> SkipPaths { get; set; }

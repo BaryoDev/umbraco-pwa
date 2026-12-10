@@ -19,7 +19,8 @@ worth attacking first rather than waiting for someone to find them.
 
 Worth knowing when judging whether something is a vulnerability here.
 
-**One anonymous endpoint exists.** `POST /umbraco/pwa/api/report` is deliberately unauthenticated,
+**One anonymous endpoint takes input.** (A second, `GET /umbraco/pwa/api/changes`, is off by default,
+lists only pages an anonymous visitor can already open, and stores nothing about the caller.) `POST /umbraco/pwa/api/report` is deliberately unauthenticated,
 because it is called by every visitor's browser. A well-formed report always returns `202` with no
 body, whether it was stored, rate limited or discarded. A malformed request is rejected on its
 shape instead: `400` for unparseable JSON, `415` for the wrong content type, and `413` for a body

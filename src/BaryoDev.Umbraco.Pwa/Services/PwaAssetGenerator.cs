@@ -313,7 +313,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
         // Lowercased here rather than in the worker: the prefixes are known at generation time,
         // so normalising them once is cheaper than normalising them on every fetch.
         var apiPrefix = J(Under(sw.ApiPrefix).ToLowerInvariant());
-        var skip = JsonSerializer.Serialize(sw.SkipPaths.Select(p => Under(p).ToLowerInvariant()).ToArray());
+        var skip = JsonSerializer.Serialize(PwaPathRules.SkipPrefixes(sw.SkipPaths, pathBase));
         var navFallback = J(Under(sw.NavigationFallback));
 
         // First statement, so the imported code can register its own listeners before ours. The

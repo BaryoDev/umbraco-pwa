@@ -7,6 +7,8 @@ namespace BaryoDev.Umbraco.Pwa.Services;
 
 internal class PwaInstallRetentionJob : IRecurringBackgroundJob
 {
+    internal const int ContentChangeRetentionDays = 30;
+
     private readonly IScopeProvider _scopeProvider;
     private readonly IOptionsMonitor<PwaOptions> _options;
 
@@ -19,11 +21,18 @@ internal class PwaInstallRetentionJob : IRecurringBackgroundJob
     private Task RunRetentionAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Independent of RetentionDays: a publish record older than the endpoint's look-back
+        // window can never be listed.
+        using var scope = _scopeProvider.CreateScope(autoComplete: true);
+        scope.Database.Execute(
+            $"DELETE FROM {Persistence.PwaContentChangeDto.TableName} WHERE publishedAt < @cutoff",
+            new { cutoff = DateTime.UtcNow.AddDays(-ContentChangeRetentionDays) });
+
         var retentionDays = _options.CurrentValue.RetentionDays;
         if (retentionDays <= 0) return Task.CompletedTask;
 
         var cutoff = DateTime.UtcNow.AddDays(-retentionDays);
-        using var scope = _scopeProvider.CreateScope(autoComplete: true);
         scope.Database.Execute(
             $"DELETE FROM {Persistence.PwaInstallDto.TableName} WHERE lastSeenAt < @cutoff",
             new {cutoff});

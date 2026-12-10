@@ -9,11 +9,12 @@ held and where they are thin.
 
 ## What it adds to a site
 
-Seven routes, and nothing else reachable from outside.
+Eight routes, and nothing else reachable from outside.
 
 | route | who can reach it |
 | --- | --- |
 | `POST /umbraco/pwa/api/report` | anyone, by necessity |
+| `GET /umbraco/pwa/api/changes` | anyone, only when `ContentSync:Enabled` (404 otherwise) |
 | `GET /manifest.webmanifest` | anyone |
 | `GET /sw.js` | anyone |
 | `GET /baryodev-pwa.js` | anyone |
@@ -21,7 +22,8 @@ Seven routes, and nothing else reachable from outside.
 | `GET .../baryodev/pwa/installs` | Settings section |
 | `GET .../baryodev/pwa/readiness` | Settings section |
 
-Plus one table, `BaryoDevPwaInstall`, in the site owner's own database, and one piece of middleware
+Plus two tables, `BaryoDevPwaInstall` and `BaryoDevPwaContentChange` (a node key and a publish time,
+used only while `ContentSync` is on), in the site owner's own database, and one piece of middleware
 that adds a response header.
 
 ## Assets
