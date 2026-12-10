@@ -1,8 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Cache;
 using Umbraco.Cms.Core.Events;
-using Umbraco.Cms.Core.Models;
+using Umbraco.Cms.Core.Models.Entities;
 using Umbraco.Cms.Core.Models.PublishedContent;
 using Umbraco.Cms.Core.Notifications;
 using Umbraco.Cms.Core.Routing;
@@ -55,12 +56,11 @@ internal sealed class PwaOfflinePageResolver : IPwaOfflinePageResolver
             using var scope = _scopes.CreateScope();
             var services = scope.ServiceProvider;
 
-            var content = services.GetRequiredService<IContentService>().GetById(documentKey);
+            var content = services.GetRequiredService<IEntityService>().Get(documentKey, UmbracoObjectTypes.Document);
             if (content is null) return Unusable([], "That page no longer exists.");
 
             var ids = PathIds(content);
             if (content.Trashed) return Unusable(ids, "That page is in the recycle bin.");
-            if (!content.Published) return Unusable(ids, "That page is not published.");
 
             // The comma path of the node, as PwaPrivateResponseMiddleware explains, not a URL.
             if (services.GetRequiredService<IPublicAccessService>().IsProtected(content.Path).Success)
@@ -68,6 +68,7 @@ internal sealed class PwaOfflinePageResolver : IPwaOfflinePageResolver
                 return Unusable(ids, "That page is protected, so visitors who are not signed in could not see it.");
             }
 
+            // Published is not read from the node: an unpublished page has no published URL.
             string url;
             using (services.GetRequiredService<IUmbracoContextFactory>().EnsureUmbracoContext())
             {
@@ -75,16 +76,16 @@ internal sealed class PwaOfflinePageResolver : IPwaOfflinePageResolver
                     .GetUrl(documentKey, UrlMode.Relative, null, LocalSite);
             }
 
-            if (!PwaAssetGenerator.IsValidImportScript(url))
+            if (string.IsNullOrWhiteSpace(url) || url == "#" || !PwaAssetGenerator.IsValidImportScript(url))
             {
-                return Unusable(ids, "That page has no URL on this site.");
+                return Unusable(ids, "That page is not published or has no URL on this site.");
             }
 
             return new PwaOfflinePage(true, content.Name, url, null, ids);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "The PWA offline page could not be looked up.");
+            _logger.LogWarning(ex, "The PWA offline page could not be looked up.");
             return Unusable([], "That page could not be checked just now. Try again in a moment.");
         }
     }
@@ -92,7 +93,7 @@ internal sealed class PwaOfflinePageResolver : IPwaOfflinePageResolver
     private static PwaOfflinePage Unusable(IReadOnlyList<int> ids, string problem) =>
         new(false, null, null, problem, ids);
 
-    private static int[] PathIds(IContent content) =>
+    private static int[] PathIds(IEntitySlim content) =>
         content.Path.Split(',')
             .Select(p => int.TryParse(p, out var id) ? id : (int?)null)
             .Where(id => id is not null)
@@ -133,7 +134,7 @@ internal sealed class PwaOfflinePageWatch
         Volatile.Write(ref _watched, key is { } k ? new Watched(k, ids) : null);
 
     /// <summary>True when one of the entities is the watched node or one of its ancestors.</summary>
-    public bool Concerns(IEnumerable<IContent> entities)
+    public bool Concerns(IEnumerable<IEntity> entities)
     {
         if (Volatile.Read(ref _watched) is not { } watched) return false;
 
@@ -143,7 +144,7 @@ internal sealed class PwaOfflinePageWatch
     // Rebuilds here at once, then once more shortly after: Umbraco's own published content and URL
     // caches may not have caught up with the notification when it arrives. Other servers are told the
     // way a save tells them.
-    public void Changed(IEnumerable<IContent> entities)
+    public void Changed(IEnumerable<IEntity> entities)
     {
         if (!Concerns(entities)) return;
 

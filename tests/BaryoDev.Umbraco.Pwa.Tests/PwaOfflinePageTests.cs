@@ -11,6 +11,8 @@ using Shouldly;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Cache;
 using Umbraco.Cms.Core.Models;
+using Umbraco.Cms.Core.Models.ContentEditing;
+using Umbraco.Cms.Core.Models.Entities;
 using Umbraco.Cms.Core.Routing;
 using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Core.Strings;
@@ -30,14 +32,18 @@ public class PwaOfflinePageTests : IDisposable
 
     private readonly UmbracoSiteFixture _site;
     private readonly IPwaSettingsStore _store;
-    private readonly IContentService _content;
+    private readonly IEntityService _entities;
+    private readonly IContentEditingService _editing;
+    private readonly IContentPublishingService _publishing;
     private readonly List<Guid> _created = [];
 
     public PwaOfflinePageTests(UmbracoSiteFixture site)
     {
         _site = site;
         _store = site.Resolve<IPwaSettingsStore>();
-        _content = site.Resolve<IContentService>();
+        _entities = site.Resolve<IEntityService>();
+        _editing = site.Resolve<IContentEditingService>();
+        _publishing = site.Resolve<IContentPublishingService>();
         _store.Reset();
         EnsureType();
     }
@@ -47,7 +53,10 @@ public class PwaOfflinePageTests : IDisposable
         _store.Reset();
         foreach (var key in _created)
         {
-            if (_content.GetById(key) is { } node) _content.Delete(node);
+            if (_entities.Get(key, UmbracoObjectTypes.Document) is not null)
+            {
+                Run(_editing.DeleteAsync(key, Constants.Security.SuperUserKey));
+            }
         }
     }
 
@@ -65,31 +74,56 @@ public class PwaOfflinePageTests : IDisposable
         types.CreateAsync(type, Constants.Security.SuperUserKey).GetAwaiter().GetResult().Success.ShouldBeTrue();
     }
 
-    private IContent Node(bool published = true)
+    // Content is written through the editing and publishing services and read through the entity
+    // service, the members that are the same in Umbraco 16, 17 and 18.
+    private static T Run<T>(Task<T> task) => task.GetAwaiter().GetResult();
+
+    private static VariantModel[] Named(string name) => [new VariantModel { Name = name }];
+
+    private void PublishNode(Guid key) =>
+        Run(_publishing.PublishAsync(key, [new CulturePublishScheduleModel { Culture = "*" }], Constants.Security.SuperUserKey))
+            .Success.ShouldBeTrue();
+
+    private void UnpublishNode(Guid key) =>
+        Run(_publishing.UnpublishAsync(key, null, Constants.Security.SuperUserKey)).Success.ShouldBeTrue();
+
+    private IEntitySlim Node(bool published = true)
     {
-        var node = _content.Create($"Offline {Guid.NewGuid():N}"[..16], -1, TypeAlias);
-        _content.Save(node);
-        _created.Add(node.Key);
-        if (published) _content.Publish(node, ["*"]).Success.ShouldBeTrue();
-        return node;
+        var created = Run(_editing.CreateAsync(
+            new ContentCreateModel
+            {
+                ContentTypeKey = _site.Resolve<IContentTypeService>().Get(TypeAlias)!.Key,
+                ParentKey = null,
+                Variants = Named($"Offline {Guid.NewGuid():N}"[..16]),
+                Properties = [],
+            },
+            Constants.Security.SuperUserKey));
+        created.Success.ShouldBeTrue();
+
+        var key = created.Result.Content!.Key;
+        _created.Add(key);
+        if (published) PublishNode(key);
+        return Reload(key);
     }
 
-    private IContent Trashed()
+    private IEntitySlim Trashed()
     {
         var node = Node();
-        _content.MoveToRecycleBin(node);
-        return _content.GetById(node.Key)!;
+        Run(_editing.MoveToRecycleBinAsync(node.Key, Constants.Security.SuperUserKey)).Success.ShouldBeTrue();
+        return Reload(node.Key);
     }
 
-    private IContent Reload(IContent node) => _content.GetById(node.Key)!;
+    private IEntitySlim Reload(Guid key) => _entities.Get(key, UmbracoObjectTypes.Document)!;
+
+    private IEntitySlim Reload(IEntitySlim node) => Reload(node.Key);
 
     private IPwaOfflinePageResolver Resolver => _site.Resolve<IPwaOfflinePageResolver>();
 
     // The real resolver, with Umbraco's public access service replaced by one that protects the given ids.
-    private IPwaOfflinePageResolver ResolverProtecting(params IContent[] protectedNodes)
+    private IPwaOfflinePageResolver ResolverProtecting(params IEntitySlim[] protectedNodes)
     {
         var services = new ServiceCollection()
-            .AddSingleton(_content)
+            .AddSingleton(_entities)
             .AddSingleton(_site.Resolve<IPublishedUrlProvider>())
             .AddSingleton(_site.Resolve<IUmbracoContextFactory>())
             .AddSingleton<IPublicAccessService>(new StubPublicAccess(protectedNodes.Select(n => n.Id.ToString()).ToArray()))
@@ -146,7 +180,7 @@ public class PwaOfflinePageTests : IDisposable
             OfflinePage = offlineGiven ? new PwaOfflinePageSettings { DocumentKey = key } : null,
         }, CancellationToken.None);
 
-    private void Choose(IContent node) =>
+    private void Choose(IEntitySlim node) =>
         _store.TrySave(
             new PwaStoredSettings { OfflinePage = new PwaStoredOfflinePage { DocumentKey = node.Key } },
             _store.Read().Revision).Conflict.ShouldBeFalse();
@@ -167,7 +201,7 @@ public class PwaOfflinePageTests : IDisposable
         condition(worker).ShouldBeTrue("the worker never reached the expected state");
     }
 
-    private async Task WaitForPage(IContent node)
+    private async Task WaitForPage(IEntitySlim node)
     {
         for (var i = 0; i < 100 && !Resolver.Resolve(node.Key).Resolved; i++) await Task.Delay(100);
         Resolver.Resolve(node.Key).Resolved.ShouldBeTrue();
@@ -186,6 +220,22 @@ public class PwaOfflinePageTests : IDisposable
             resolver);
 
     // Validation
+
+    [Fact]
+    public async Task A_published_page_resolves_with_its_name_and_url()
+    {
+        var page = Node();
+        await WaitForPage(page);
+
+        var resolved = Resolver.Resolve(page.Key);
+
+        resolved.Resolved.ShouldBeTrue();
+        resolved.Problem.ShouldBeNull();
+        resolved.Name.ShouldBe(page.Name);
+        resolved.Url.ShouldNotBeNullOrWhiteSpace();
+        resolved.Url.ShouldStartWith("/");
+        resolved.Url.ShouldNotBe("#");
+    }
 
     [Fact]
     public async Task A_published_public_page_is_accepted_as_the_offline_page()
@@ -349,10 +399,11 @@ public class PwaOfflinePageTests : IDisposable
         Choose(page);
         await WaitForWorker(w => w.Contains(FallbackLine(before)));
 
-        var node = Reload(page);
-        node.Name = $"Renamed {Guid.NewGuid():N}"[..16];
-        _content.Save(node);
-        _content.Publish(node, ["*"]).Success.ShouldBeTrue();
+        Run(_editing.UpdateAsync(
+            page.Key,
+            new ContentUpdateModel { Variants = Named($"Renamed {Guid.NewGuid():N}"[..16]), Properties = [] },
+            Constants.Security.SuperUserKey)).Success.ShouldBeTrue();
+        PublishNode(page.Key);
 
         await WaitForWorker(w => !w.Contains(FallbackLine(before)) && w.Contains("precacheFallbackAssets(html)"));
         var after = Resolver.Resolve(page.Key).Url!;
@@ -372,18 +423,16 @@ public class PwaOfflinePageTests : IDisposable
         Choose(page);
         await WaitForWorker(w => w.Contains(FallbackLine(url)));
 
-        var node = Reload(page);
         switch (how)
         {
             case "unpublish":
-                _site.Resolve<IContentPublishingService>()
-                    .UnpublishAsync(node.Key, null, Constants.Security.SuperUserKey).GetAwaiter().GetResult();
+                UnpublishNode(page.Key);
                 break;
             case "trash":
-                _content.MoveToRecycleBin(node);
+                Run(_editing.MoveToRecycleBinAsync(page.Key, Constants.Security.SuperUserKey)).Success.ShouldBeTrue();
                 break;
             default:
-                _content.Delete(node);
+                Run(_editing.DeleteAsync(page.Key, Constants.Security.SuperUserKey)).Success.ShouldBeTrue();
                 break;
         }
 
@@ -530,8 +579,7 @@ public class PwaOfflinePageTests : IDisposable
         var page = Node();
         await WaitForPage(page);
         Body<PwaSettingsSaveResult>(await Put(Controller(), Get().Revision, page.Key), 200);
-        _site.Resolve<IContentPublishingService>()
-            .UnpublishAsync(page.Key, null, Constants.Security.SuperUserKey).GetAwaiter().GetResult();
+        UnpublishNode(page.Key);
 
         Body<PwaSettingsSaveResult>(await Put(Controller(), Get().Revision, null, offlineGiven: false), 200);
 

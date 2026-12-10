@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc.ViewEngines;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Cache;
 using Umbraco.Cms.Core.Models;
+using Umbraco.Cms.Core.Models.ContentEditing;
 using Umbraco.Cms.Core.Models.PublishedContent;
 using Umbraco.Cms.Core.Routing;
 using Umbraco.Cms.Core.Services;
@@ -46,7 +47,9 @@ public static class OfflineFixtureHooks
     {
         app.MapPost("/test-offline/pick", async (
             IContentTypeService types,
-            IContentService content,
+            IEntityService entities,
+            IContentEditingService editing,
+            IContentPublishingService publishing,
             IShortStringHelper shortStrings,
             IPublishedUrlProvider urls,
             IUmbracoContextFactory contexts,
@@ -64,29 +67,38 @@ public static class OfflineFixtureHooks
                 await types.CreateAsync(type, Constants.Security.SuperUserKey);
             }
 
-            var node = _node == Guid.Empty ? null : content.GetById(_node);
-            if (node is null)
+            // Members that are the same in Umbraco 16, 17 and 18: the editing and publishing
+            // services to write, the entity service to read.
+            if (_node == Guid.Empty || entities.Get(_node, UmbracoObjectTypes.Document) is null)
             {
-                node = content.Create("Offline fixture", -1, TypeAlias);
-                content.Save(node);
-                _node = node.Key;
+                var created = await editing.CreateAsync(
+                    new ContentCreateModel
+                    {
+                        ContentTypeKey = types.Get(TypeAlias)!.Key,
+                        ParentKey = null,
+                        Variants = [new VariantModel { Name = "Offline fixture" }],
+                        Properties = [],
+                    },
+                    Constants.Security.SuperUserKey);
+                _node = created.Result.Content!.Key;
             }
 
-            if (!node.Published) content.Publish(node, ["*"]);
+            // Publishing a published page again is harmless, and it keeps a retry from needing to read the state.
+            await publishing.PublishAsync(_node, [new CulturePublishScheduleModel { Culture = "*" }], Constants.Security.SuperUserKey);
 
             var url = "#";
             for (var i = 0; i < 50 && url == "#"; i++)
             {
                 using (contexts.EnsureUmbracoContext())
                 {
-                    url = urls.GetUrl(node.Key, UrlMode.Relative, null, Local);
+                    url = urls.GetUrl(_node, UrlMode.Relative, null, Local);
                 }
 
                 if (url == "#") await Task.Delay(100);
             }
 
-            Write(keyValues, refreshers, new { revision = DateTime.UtcNow.Ticks, manifest = new { }, offlinePage = new { documentKey = node.Key } });
-            return Results.Json(new { key = node.Key, url });
+            Write(keyValues, refreshers, new { revision = DateTime.UtcNow.Ticks, manifest = new { }, offlinePage = new { documentKey = _node } });
+            return Results.Json(new { key = _node, url });
         });
 
         app.MapPost("/test-offline/clear", (IKeyValueService keyValues, CacheRefresherCollection refreshers) =>
