@@ -5,6 +5,7 @@ using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Cache;
 using Umbraco.Cms.Core.Events;
 using Umbraco.Cms.Core.IO;
+using Umbraco.Cms.Core.Models;
 using Umbraco.Cms.Core.Models.Entities;
 using Umbraco.Cms.Core.Notifications;
 using Umbraco.Cms.Core.Services;
@@ -45,7 +46,9 @@ internal sealed class PwaMediaIconSource : IPwaIconSourceResolver
             if (path is null) return Unusable(entity.Name, "That media item has no image file.");
 
             var files = services.GetRequiredService<MediaFileManager>().FileSystem;
-            var relative = Candidates(path).FirstOrDefault(files.FileExists);
+            // Umbraco's own mapping from a stored URL to a path first, then the usual layouts.
+            var relative = Candidates(path).Prepend(files.GetRelativePath(path.Split('?', '#')[0]))
+                .FirstOrDefault(p => !string.IsNullOrEmpty(p) && !p.Contains("..", StringComparison.Ordinal) && files.FileExists(p));
             if (relative is null) return Unusable(entity.Name, "The file of that media item could not be found.");
 
             return new PwaIconSource(entity.Name, null, () => files.OpenFile(relative));
@@ -98,7 +101,6 @@ internal sealed class PwaMediaIconSource : IPwaIconSourceResolver
         }
 
         if (segments.Length >= 2) yield return string.Join('/', segments.TakeLast(2));
-        yield return segments[^1];
     }
 }
 
