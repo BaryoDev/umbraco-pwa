@@ -208,22 +208,65 @@ public class ContentChangesEndpointTests
     }
 
     [Fact]
-    public async Task A_page_with_no_url_or_no_template_is_left_out_and_a_public_page_is_listed()
+    public async Task A_page_with_no_url_is_left_out_and_a_public_page_is_listed()
     {
         var mark = (await _site.ChangesAsync()).Mark;
         await Tick();
         var open = _site.Publish();
-        var bare = _site.Publish(type: _site.NoTemplatePage);
         var parent = _site.Publish();
         var orphan = _site.Publish(parent: parent);
         await Unpublish(parent);
 
         var answer = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(open));
 
-        _site.HasRow(bare.Key).ShouldBeTrue();
         _site.HasRow(orphan.Key).ShouldBeTrue();
-        answer.Urls.ShouldNotContain(ContentSyncFixture.UrlOf(bare));
         answer.Urls.ShouldNotContain(u => u.Contains(orphan.Name!));
+    }
+
+    [Fact]
+    public async Task A_page_moved_while_nothing_tracked_the_move_is_not_listed_under_a_protected_parent()
+    {
+        // Moves are never tracked, so this is the state left by a move made while the option was
+        // off: the row is untouched and only the live path can tell.
+        var mark = (await _site.ChangesAsync()).Mark;
+        await Tick();
+        var open = _site.Publish();
+        var secret = _site.Publish();
+        var moved = _site.Publish();
+
+        var entry = new PublicAccessEntry(
+            secret,
+            open,
+            open,
+            [new PublicAccessRule { RuleType = Constants.Conventions.PublicAccess.MemberRoleRuleType, RuleValue = "pwa-members" }]);
+        _site.Resolve<IPublicAccessService>().Save(entry).Success.ShouldBeTrue();
+        await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(moved));
+
+        _site.Resolve<IContentService>().Move(moved, secret.Id).Success.ShouldBeTrue();
+
+        var answer = await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(open));
+
+        _site.HasRow(moved.Key).ShouldBeTrue();
+        answer.Urls.ShouldNotContain(u => u.Contains(moved.Name!));
+    }
+
+    [Fact]
+    public async Task Rows_that_no_longer_resolve_to_a_page_are_skipped_and_say_there_may_be_more()
+    {
+        _site.ClearRows();
+        var mark = (await _site.ChangesAsync()).Mark;
+        await Tick();
+        var real = _site.Publish();
+        await _site.ChangesListingAsync(mark, ContentSyncFixture.UrlOf(real));
+
+        // MaxPages is 3, so 9 rows are read and all of them are newer than the real page.
+        for (var i = 0; i < 9; i++) InsertRow(Guid.NewGuid(), DateTime.UtcNow.AddSeconds(1 + i));
+
+        var answer = await _site.ChangesAsync(mark);
+
+        answer.Urls.ShouldBeEmpty();
+        answer.Truncated.ShouldBeTrue();
+        _site.ClearRows();
     }
 
     [Fact]
@@ -329,7 +372,7 @@ public class ContentChangesEndpointTests
     }
 
     [Fact]
-    public void The_table_holds_a_node_key_a_time_a_path_and_a_template_flag_and_nothing_else()
+    public void The_table_holds_a_node_key_and_a_time_and_nothing_else()
     {
         using var scope = _site.Resolve<IScopeProvider>().CreateScope(autoComplete: true);
 
@@ -338,7 +381,7 @@ public class ContentChangesEndpointTests
             .Select(r => (string)r.name)
             .ToList();
 
-        columns.ShouldBe(["id", "nodeKey", "publishedAt", "path", "hasTemplate"]);
+        columns.ShouldBe(["id", "nodeKey", "publishedAt"]);
     }
 
     private PwaContentChangeHandler Handler(bool enabled) =>
@@ -350,7 +393,7 @@ public class ContentChangesEndpointTests
     private void InsertRow(Guid key, DateTime publishedAt)
     {
         using var scope = _site.Resolve<IScopeProvider>().CreateScope();
-        scope.Database.Insert(new PwaContentChangeDto { NodeKey = key, PublishedAt = publishedAt, Path = "-1," + key });
+        scope.Database.Insert(new PwaContentChangeDto { NodeKey = key, PublishedAt = publishedAt });
         scope.Complete();
     }
 

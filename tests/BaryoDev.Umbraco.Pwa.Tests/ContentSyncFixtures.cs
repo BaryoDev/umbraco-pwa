@@ -18,7 +18,7 @@ namespace BaryoDev.Umbraco.Pwa.Tests;
 public sealed record ChangesAnswer(string Mark, List<string> Urls, bool Truncated);
 
 /// <summary>
-/// A real Umbraco with the content changes endpoint switched on, a template and two content types,
+/// A real Umbraco with the content changes endpoint switched on, a template and a content type,
 /// and one published home page for test pages to sit under.
 /// </summary>
 /// <remarks>
@@ -32,8 +32,6 @@ public class ContentSyncFixture : UmbracoSiteFixture, IAsyncLifetime
     private const string TemplateAlias = "pwaSyncPage";
 
     public IContentType Page { get; private set; } = default!;
-
-    public IContentType NoTemplatePage { get; private set; } = default!;
 
     public ITemplate Template { get; private set; } = default!;
 
@@ -69,10 +67,6 @@ public class ContentSyncFixture : UmbracoSiteFixture, IAsyncLifetime
         (await Resolve<IContentTypeService>().CreateAsync(page, userKey)).Success.ShouldBeTrue();
         Page = page;
 
-        var bare = new ContentType(strings, -1) { Alias = "pwaSyncBare", Name = "Pwa sync bare", AllowedAsRoot = true };
-        (await Resolve<IContentTypeService>().CreateAsync(bare, userKey)).Success.ShouldBeTrue();
-        NoTemplatePage = bare;
-
         Home = Publish("pwa home" + Guid.NewGuid().ToString("N")[..6], parent: null);
     }
 
@@ -93,16 +87,13 @@ public class ContentSyncFixture : UmbracoSiteFixture, IAsyncLifetime
     public static string NewName() => "pwa" + Guid.NewGuid().ToString("N")[..10];
 
     /// <summary>Creates and publishes a page. Without a parent it goes under the home page.</summary>
-    public IContent Publish(string? name = null, IContent? parent = null, IContentType? type = null)
+    public IContent Publish(string? name = null, IContent? parent = null)
     {
-        var contentType = type ?? Page;
         var content = new Content(
             name ?? NewName(),
             parent?.Id ?? (Home?.Id ?? -1),
-            contentType,
+            Page,
             (string?)null);
-
-        if (contentType == Page) content.TemplateId = Template.Id;
 
         var contentService = Resolve<IContentService>();
         contentService.Save(content);

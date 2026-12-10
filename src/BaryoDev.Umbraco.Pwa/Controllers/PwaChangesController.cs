@@ -5,6 +5,7 @@ using BaryoDev.Umbraco.Pwa.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Configuration.Models;
 using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Infrastructure.Scoping;
@@ -17,10 +18,10 @@ namespace BaryoDev.Umbraco.Pwa.Controllers;
 /// default, and answers 404 until <see cref="PwaContentSyncOptions.Enabled"/> is set.
 /// </summary>
 /// <remarks>
-/// Reads the table the publish handler keeps, never the content tree, so an anonymous request
-/// costs a bounded query. The row carries the path and template flag, and exists only while the
-/// page is published and not trashed. Every candidate is then checked as it is now for protection
-/// and for a URL that leads back to it: a page is listed only if an anonymous visitor could open it. The response carries no publish times.
+/// The table the publish handler keeps is only a list of candidates: a node key and a time. Every
+/// rule is checked against the live node at request time, so a stale row can never list a page
+/// that is trashed, moved under a protected parent or without a URL. At most
+/// <c>MaxPages * 3</c> rows are read per request. The response carries no publish times.
 /// </remarks>
 [ApiController]
 [AllowAnonymous]
@@ -30,15 +31,16 @@ public class PwaChangesController : ControllerBase
     private const int MaxLookBackDays = 30;
     private const int MaxPagesCeiling = 50;
 
-    // Rows read per request, however many pass the checks. Bounds the work an anonymous caller
-    // can cause when most recent publishes are not listable.
-    private const int CandidateLimit = 200;
+    // Candidate rows read per request are MaxPages times this, however many pass the checks.
+    // Bounds the work an anonymous caller can cause when the newest publishes are not listable.
+    private const int CandidateFactor = 3;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly IOptionsMonitor<PwaOptions> _options;
     private readonly IOptionsMonitor<RequestHandlerSettings> _requestHandler;
     private readonly IScopeProvider _scopeProvider;
+    private readonly IEntityService _entities;
     private readonly IPublicAccessService _publicAccess;
     private readonly IDocumentUrlService _documentUrls;
     private readonly ILanguageService _languages;
@@ -47,6 +49,7 @@ public class PwaChangesController : ControllerBase
         IOptionsMonitor<PwaOptions> options,
         IOptionsMonitor<RequestHandlerSettings> requestHandler,
         IScopeProvider scopeProvider,
+        IEntityService entities,
         IPublicAccessService publicAccess,
         IDocumentUrlService documentUrls,
         ILanguageService languages)
@@ -54,6 +57,7 @@ public class PwaChangesController : ControllerBase
         _options = options;
         _requestHandler = requestHandler;
         _scopeProvider = scopeProvider;
+        _entities = entities;
         _publicAccess = publicAccess;
         _documentUrls = documentUrls;
         _languages = languages;
@@ -78,7 +82,8 @@ public class PwaChangesController : ControllerBase
         if (TryReadSince(since, mark, out var floor))
         {
             var max = Math.Clamp(sync.MaxPages, 1, MaxPagesCeiling);
-            var candidates = Candidates(floor);
+            var limit = max * CandidateFactor;
+            var candidates = Candidates(floor, limit);
 
             if (candidates.Count > 0)
             {
@@ -86,19 +91,20 @@ public class PwaChangesController : ControllerBase
                 var culture = await _languages.GetDefaultIsoCodeAsync();
                 var skip = SkipPrefixes();
 
-                foreach (var row in candidates)
+                foreach (var key in candidates)
                 {
-                    var url = Listable(row, culture, skip);
-                    if (url is null) continue;
-
+                    // A further row once the cap is full means there may be more.
                     if (urls.Count == max)
                     {
                         truncated = true;
                         break;
                     }
 
-                    urls.Add(url);
+                    var url = Listable(key, culture, skip);
+                    if (url is not null) urls.Add(url);
                 }
+
+                if (candidates.Count == limit) truncated = true;
             }
         }
 
@@ -131,7 +137,7 @@ public class PwaChangesController : ControllerBase
         return true;
     }
 
-    private List<PwaContentChangeDto> Candidates(DateTime floor)
+    private List<Guid> Candidates(DateTime floor, int limit)
     {
         using var scope = _scopeProvider.CreateScope(autoComplete: true);
 
@@ -141,7 +147,8 @@ public class PwaChangesController : ControllerBase
             .Where<PwaContentChangeDto>(x => x.PublishedAt > floor)
             .OrderByDescending<PwaContentChangeDto>(x => x.PublishedAt);
 
-        return scope.Database.SkipTake<PwaContentChangeDto>(0, CandidateLimit, sql)
+        return scope.Database.SkipTake<PwaContentChangeDto>(0, limit, sql)
+            .Select(r => r.NodeKey)
             .ToList();
     }
 
@@ -156,21 +163,20 @@ public class PwaChangesController : ControllerBase
     }
 
     /// <summary>The path an anonymous visitor can open for this node, or null when there is none.</summary>
-    private string? Listable(PwaContentChangeDto row, string? culture, string[] skip)
+    private string? Listable(Guid key, string? culture, string[] skip)
     {
-        var key = row.NodeKey;
+        var entity = _entities.Get(key, UmbracoObjectTypes.Document);
+        if (entity is null || entity.Trashed) return null;
 
-        if (!row.HasTemplate) return null;
-
-        // The content path (-1,1055,1060), not a URL: a URL yields no node ids and the lookup
+        // The live content path (-1,1055,1060), not a URL: a URL yields no node ids and the lookup
         // silently never matches. IsProtected also covers a protected ancestor.
-        if (_publicAccess.IsProtected(row.Path).Success) return null;
+        if (_publicAccess.IsProtected(entity.Path).Success) return null;
 
         var route = _documentUrls.GetLegacyRouteFormat(key, culture, false);
 
         // "#" is no URL. A route that does not start with a slash is prefixed with the id of a
         // node that has a domain assigned, which this endpoint does not list.
-        if (!route.StartsWith('/') || route.StartsWith("//", StringComparison.Ordinal)) return null;
+        if (string.IsNullOrEmpty(route) || !route.StartsWith('/') || route.StartsWith("//", StringComparison.Ordinal)) return null;
 
         // The route has to lead back to this node, or the visitor would land somewhere else.
         if (_documentUrls.GetDocumentKeyByRoute(route, culture, null, false) != key) return null;

@@ -63,7 +63,6 @@ public class PwaComposer : IComposer
 
         builder.AddNotificationHandler<ContentPublishedNotification, PwaContentChangeHandler>();
         builder.AddNotificationHandler<ContentUnpublishedNotification, PwaContentChangeHandler>();
-        builder.AddNotificationHandler<ContentMovedNotification, PwaContentChangeHandler>();
         builder.AddNotificationHandler<ContentMovedToRecycleBinNotification, PwaContentChangeHandler>();
         builder.AddNotificationHandler<ContentDeletedNotification, PwaContentChangeHandler>();
 

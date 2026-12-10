@@ -10,17 +10,17 @@ namespace BaryoDev.Umbraco.Pwa.Services;
 
 /// <summary>
 /// Keeps the table the changes endpoint answers from: a row per published page with the time it
-/// was last published, its content path and whether it has a template. A row is removed again when
-/// the page is unpublished, trashed or deleted, and its path follows the page when it is moved.
+/// was last published. A row is removed again when the page is unpublished, trashed or deleted.
 /// </summary>
 /// <remarks>
 /// Does nothing while <see cref="PwaContentSyncOptions.Enabled"/> is off. A failure here is logged
-/// and swallowed, because an editor's publish must never fail over a feature that is advisory.
+/// and swallowed, because an editor's publish must never fail over a feature that is advisory. Only
+/// the key is read from the entities. Rows left behind by a descendant of a trashed or deleted page
+/// are harmless: the endpoint checks the live node before it lists anything.
 /// </remarks>
 internal sealed class PwaContentChangeHandler :
     INotificationHandler<ContentPublishedNotification>,
     INotificationHandler<ContentUnpublishedNotification>,
-    INotificationHandler<ContentMovedNotification>,
     INotificationHandler<ContentMovedToRecycleBinNotification>,
     INotificationHandler<ContentDeletedNotification>
 {
@@ -42,16 +42,12 @@ internal sealed class PwaContentChangeHandler :
     {
         if (!Enabled) return;
 
-        var pages = notification.PublishedEntities
-            .GroupBy(c => c.Key)
-            .Select(g => g.First())
-            .Select(c => new Page(c.Key, c.Path, c.TemplateId is > 0))
-            .ToList();
+        var keys = notification.PublishedEntities.Select(c => c.Key).Distinct().ToList();
 
         Run(scope =>
         {
             var now = DateTime.UtcNow;
-            foreach (var page in pages) Upsert(scope, page, now);
+            foreach (var key in keys) Upsert(scope, key, now);
         });
     }
 
@@ -60,21 +56,7 @@ internal sealed class PwaContentChangeHandler :
         if (!Enabled) return;
 
         var keys = notification.UnpublishedEntities.Select(c => c.Key).Distinct().ToList();
-        Run(scope => Remove(scope, keys, withDescendants: false));
-    }
-
-    public void Handle(ContentMovedNotification notification)
-    {
-        if (!Enabled) return;
-
-        var moves = notification.MoveInfoCollection
-            .Select(m => (OldPath: m.OriginalPath, NewPath: m.Entity.Path))
-            .ToList();
-
-        Run(scope =>
-        {
-            foreach (var (oldPath, newPath) in moves) Repath(scope, oldPath, newPath);
-        });
+        Run(scope => Remove(scope, keys));
     }
 
     public void Handle(ContentMovedToRecycleBinNotification notification)
@@ -82,12 +64,7 @@ internal sealed class PwaContentChangeHandler :
         if (!Enabled) return;
 
         var keys = notification.MoveInfoCollection.Select(m => m.Entity.Key).Distinct().ToList();
-        var paths = notification.MoveInfoCollection.Select(m => m.OriginalPath).ToList();
-        Run(scope =>
-        {
-            Remove(scope, keys, withDescendants: true);
-            foreach (var path in paths) RemoveUnder(scope, path);
-        });
+        Run(scope => Remove(scope, keys));
     }
 
     public void Handle(ContentDeletedNotification notification)
@@ -95,7 +72,7 @@ internal sealed class PwaContentChangeHandler :
         if (!Enabled) return;
 
         var keys = notification.DeletedEntities.Select(c => c.Key).Distinct().ToList();
-        Run(scope => Remove(scope, keys, withDescendants: true));
+        Run(scope => Remove(scope, keys));
     }
 
     private bool Enabled => _options.CurrentValue.ServiceWorker.ContentSync.Enabled;
@@ -114,79 +91,29 @@ internal sealed class PwaContentChangeHandler :
         }
     }
 
-    private static void Upsert(IScope scope, Page page, DateTime now)
+    private static void Upsert(IScope scope, Guid key, DateTime now)
     {
         var existing = scope.Database.FirstOrDefault<PwaContentChangeDto>(
             scope.SqlContext.Sql()
                 .Select<PwaContentChangeDto>()
                 .From<PwaContentChangeDto>()
-                .Where<PwaContentChangeDto>(x => x.NodeKey == page.Key));
+                .Where<PwaContentChangeDto>(x => x.NodeKey == key));
 
         if (existing is null)
         {
-            scope.Database.Insert(new PwaContentChangeDto
-            {
-                NodeKey = page.Key,
-                PublishedAt = now,
-                Path = page.Path,
-                HasTemplate = page.HasTemplate,
-            });
+            scope.Database.Insert(new PwaContentChangeDto { NodeKey = key, PublishedAt = now });
             return;
         }
 
         existing.PublishedAt = now;
-        existing.Path = page.Path;
-        existing.HasTemplate = page.HasTemplate;
         scope.Database.Update(existing);
     }
 
-    // The notification names the moved node only. Its descendants are the rows under its old path.
-    private static void Repath(IScope scope, string? oldPath, string newPath)
-    {
-        if (string.IsNullOrEmpty(oldPath) || oldPath == newPath) return;
-
-        var rows = scope.Database.Fetch<PwaContentChangeDto>(
-            $"SELECT * FROM {PwaContentChangeDto.TableName} WHERE path = @0 OR path LIKE @1",
-            oldPath,
-            oldPath + ",%");
-
-        foreach (var row in rows)
-        {
-            row.Path = newPath + row.Path[oldPath.Length..];
-            scope.Database.Update(row);
-        }
-    }
-
-    private static void RemoveUnder(IScope scope, string? path)
-    {
-        if (string.IsNullOrEmpty(path)) return;
-
-        scope.Database.Execute(
-            $"DELETE FROM {PwaContentChangeDto.TableName} WHERE path LIKE @0", path + ",%");
-    }
-
-    private static void Remove(IScope scope, List<Guid> keys, bool withDescendants)
+    private static void Remove(IScope scope, List<Guid> keys)
     {
         foreach (var key in keys)
         {
-            var path = withDescendants ? StoredPath(scope, key) : null;
-
             scope.Database.Execute($"DELETE FROM {PwaContentChangeDto.TableName} WHERE nodeKey = @0", key);
-
-            if (!string.IsNullOrEmpty(path))
-            {
-                scope.Database.Execute(
-                    $"DELETE FROM {PwaContentChangeDto.TableName} WHERE path LIKE @0", path + ",%");
-            }
         }
     }
-
-    private static string? StoredPath(IScope scope, Guid key) =>
-        scope.Database.FirstOrDefault<PwaContentChangeDto>(
-            scope.SqlContext.Sql()
-                .Select<PwaContentChangeDto>()
-                .From<PwaContentChangeDto>()
-                .Where<PwaContentChangeDto>(x => x.NodeKey == key))?.Path;
-
-    private sealed record Page(Guid Key, string Path, bool HasTemplate);
 }

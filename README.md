@@ -366,11 +366,14 @@ following change.
   time. A request with no `since`, or one that is unparseable or in the future, gets no URLs and a new
   mark, and a `since` older than 30 days counts as 30 days.
 - **`urls`** are paths on the site, newest publish first, at most `MaxPages` (default 20, never more
-  than 50). `truncated` is true when more had changed. HTML pages only.
+  than 50). `truncated` means "there may be more": it is true when candidate rows were left unread or
+  unlisted beyond the cap. Each request reads at most `MaxPages` times 3 recent rows, so a page
+  published long before a run of unlistable ones can be missed.
 - **Never returned:** unpublished or trashed pages, pages behind Umbraco public access (the page or any
-  ancestor), pages without a template, pages with no URL, anything under the backoffice or a
-  `ServiceWorker:SkipPaths` entry, and publish times. Variant pages are listed under the default
-  culture's URL only. A page whose URL depends on an assigned domain is left out.
+  ancestor), pages with no URL, anything under the backoffice or a `ServiceWorker:SkipPaths` entry, and
+  publish times. All of this is checked against the live content at request time, not when the page was
+  published. A page with no template is listed and answers `404` when fetched. Variant pages are listed
+  under the default culture's URL only. A page whose URL depends on an assigned domain is left out.
 - **Recording:** a publish writes one row (node key and UTC time) to `BaryoDevPwaContentChange`. Unpublish,
   trash and delete remove it, and rows older than 30 days are deleted daily. No visitor data is kept.
 - **Limits:** `MaxRequestsPerMinute` (default 30) per caller, then `429` with `Retry-After`. The
