@@ -104,8 +104,11 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             return false;
         }
 
-        return !value.Any(c => c == '\\' || c == '#' || char.IsWhiteSpace(c) || char.IsControl(c));
+        return !value.Any(c => c == '\\' || c == '#' || IsSpaceOrControl(c));
     }
+
+    /// <summary>Whether a character is whitespace or a control character.</summary>
+    internal static bool IsSpaceOrControl(char c) => char.IsWhiteSpace(c) || char.IsControl(c);
 
     /// <summary>"GET" or "POST" in upper case, or null for anything else.</summary>
     internal static string? CleanShareMethod(string? value)

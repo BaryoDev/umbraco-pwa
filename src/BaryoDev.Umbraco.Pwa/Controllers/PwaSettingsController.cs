@@ -62,35 +62,48 @@ public class PwaSettingsController : ManagementApiControllerBase
     [ProducesResponseType(typeof(PwaSettingsSaveResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(PwaSettingsErrors), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(PwaSettingsRevision), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> Put(
+    public Task<IActionResult> Put(
         [FromBody] PwaSettingsSaveRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        Task.FromResult(Save(request));
+
+    private IActionResult Save(PwaSettingsSaveRequest? request)
     {
+        if (request?.Revision is not { } expected)
+        {
+            return Invalid("revision", "A revision is required. Read the settings and send back the revision you got.");
+        }
+
+        if (request.Manifest is not { } manifest)
+        {
+            return Invalid("manifest", "A manifest object is required. Send an object with every field null to clear them all.");
+        }
+
         var current = _store.Read().Revision;
-        if (request is null || request.Revision != current)
+        if (expected != current)
         {
             return Conflict(new PwaSettingsRevision { Revision = current });
         }
 
         var candidate = new PwaStoredManifest
         {
-            Name = Clean(request.Manifest?.Name),
-            ShortName = Clean(request.Manifest?.ShortName),
-            Description = Clean(request.Manifest?.Description),
-            ThemeColor = Clean(request.Manifest?.ThemeColor),
-            BackgroundColor = Clean(request.Manifest?.BackgroundColor),
-            Display = Clean(request.Manifest?.Display),
-            StartUrl = Clean(request.Manifest?.StartUrl),
-            Orientation = Clean(request.Manifest?.Orientation),
+            Name = Clean(manifest.Name),
+            ShortName = Clean(manifest.ShortName),
+            Description = Clean(manifest.Description),
+            ThemeColor = Clean(manifest.ThemeColor),
+            BackgroundColor = Clean(manifest.BackgroundColor),
+            Display = Clean(manifest.Display),
+            StartUrl = Clean(manifest.StartUrl),
+            Orientation = Clean(manifest.Orientation),
         };
 
-        var validation = await _validator.ValidateAsync(Request, candidate, cancellationToken);
+        var validation = _validator.Validate(candidate);
         if (validation.Errors.Count > 0)
         {
             return BadRequest(new PwaSettingsErrors { Errors = validation.Errors });
         }
 
-        var saved = _store.TrySave(new PwaStoredSettings { Manifest = candidate }, request.Revision);
+        var saved = _store.TrySave(new PwaStoredSettings { Manifest = candidate }, expected);
         if (saved.Conflict)
         {
             return Conflict(new PwaSettingsRevision { Revision = saved.Revision });
@@ -108,6 +121,12 @@ public class PwaSettingsController : ManagementApiControllerBase
         _store.Reset();
         return Ok(new PwaSettingsRevision { Revision = _store.Read().Revision });
     }
+
+    private IActionResult Invalid(string field, string message) =>
+        BadRequest(new PwaSettingsErrors
+        {
+            Errors = [new PwaSettingsError { Field = field, Message = message }],
+        });
 
     private static string? Clean(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

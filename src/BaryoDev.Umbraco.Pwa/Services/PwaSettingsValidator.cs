@@ -1,5 +1,4 @@
 using BaryoDev.Umbraco.Pwa.Models;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 
@@ -30,10 +29,11 @@ internal sealed class PwaSettingsValidator
     public PwaOptions Configured() =>
         _configuration.GetSection(PwaOptions.SectionName).Get<PwaOptions>() ?? new PwaOptions();
 
-    public async Task<PwaSettingsValidation> ValidateAsync(
-        HttpRequest request,
-        PwaStoredManifest candidate,
-        CancellationToken ct)
+    /// <summary>
+    /// Field rules, then the three readiness checks an editor can change, before and after. Only
+    /// those three are compared, and none of them makes an HTTP request.
+    /// </summary>
+    public PwaSettingsValidation Validate(PwaStoredManifest candidate)
     {
         var errors = FieldErrors(candidate);
         var warnings = new List<string>();
@@ -42,17 +42,17 @@ internal sealed class PwaSettingsValidator
         var next = Configured();
         PwaSettingsOverlay.Apply(next.Manifest, candidate);
 
-        var before = await _readiness.CheckAsync(request, _current.CurrentValue, ct);
-        var after = await _readiness.CheckAsync(request, next, ct);
+        var before = _readiness.EditableChecks(_current.CurrentValue);
+        var after = _readiness.EditableChecks(next);
 
-        foreach (var check in after.Checks.Where(c => !c.Passed))
+        foreach (var (field, check) in after.Where(a => !a.Check.Passed))
         {
-            var passedBefore = before.Checks.Any(b => b.Name == check.Name && b.Passed);
-            if (!check.Advisory && passedBefore)
+            var passedBefore = before.Any(b => b.Field == field && b.Check.Passed);
+            if (passedBefore)
             {
                 errors.Add(new PwaSettingsError
                 {
-                    Field = FieldFor(check.Name),
+                    Field = field,
                     Message = $"This change would stop the site being installable. {check.Name}: {check.Detail}",
                 });
             }
@@ -64,14 +64,6 @@ internal sealed class PwaSettingsValidator
 
         return new PwaSettingsValidation(errors, warnings);
     }
-
-    private static string FieldFor(string checkName) => checkName switch
-    {
-        "Manifest has a name" => "name",
-        "Display mode is app-like" => "display",
-        "Start URL has content" => "startUrl",
-        _ => checkName,
-    };
 
     private static List<PwaSettingsError> FieldErrors(PwaStoredManifest m)
     {

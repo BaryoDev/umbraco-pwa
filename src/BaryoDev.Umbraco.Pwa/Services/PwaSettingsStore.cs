@@ -258,6 +258,7 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
             PwaManifestField.StartUrl => value[0] == '/'
                 && !value.StartsWith("//", StringComparison.Ordinal)
                 && !value.Contains('\\')
+                && !value.Any(PwaAssetGenerator.IsSpaceOrControl)
                 && !PwaAssetGenerator.HasForeignScheme(value),
             PwaManifestField.Display => PwaInstallService.KnownDisplayModes.Contains(value),
             PwaManifestField.Orientation => PwaAssetGenerator.CleanOrientation(value) is not null,

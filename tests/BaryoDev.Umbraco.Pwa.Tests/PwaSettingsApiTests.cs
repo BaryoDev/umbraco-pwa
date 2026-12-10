@@ -57,7 +57,7 @@ public class PwaSettingsApiTests : IDisposable
 
     private async Task<IActionResult> PutAsync(long revision, Action<PwaManifestSettings> set)
     {
-        var request = new PwaSettingsSaveRequest { Revision = revision };
+        var request = new PwaSettingsSaveRequest { Revision = revision, Manifest = new PwaManifestSettings() };
         set(request.Manifest);
         return await Controller().Put(request, CancellationToken.None);
     }
@@ -127,7 +127,8 @@ public class PwaSettingsApiTests : IDisposable
         { "startUrl", "https://evil.example/" },
         { "startUrl", "//evil.example/" },
         { "startUrl", "relative" },
-        { "display", "sideways" },
+        { "startUrl", "/a b" },
+        { "startUrl", "/a\tb" },        { "display", "sideways" },
         { "themeColor", "red" },
         { "backgroundColor", "#12345" },
         { "orientation", "sideways" },
@@ -136,6 +137,80 @@ public class PwaSettingsApiTests : IDisposable
     };
 
     private const string TooLong = "too long";
+
+    [Fact]
+    public async Task A_name_of_exactly_2000_characters_is_accepted_and_2001_is_refused()
+    {
+        var name = new string('x', 2000);
+
+        var saved = Body<PwaSettingsSaveResult>(await PutAsync(Get().Revision, m => m.Name = name), 200);
+        Get().Stored!.Name.ShouldBe(name);
+
+        var refused = await PutAsync(saved.Revision, m => m.Name = name + "x");
+        Body<PwaSettingsErrors>(refused, 400).Errors.ShouldContain(e => e.Field == "name");
+        Get().Stored!.Name.ShouldBe(name);
+    }
+
+    [Fact]
+    public async Task A_value_with_surrounding_spaces_is_stored_trimmed()
+    {
+        Body<PwaSettingsSaveResult>(await PutAsync(Get().Revision, m => m.Name = "  Padded  "), 200);
+
+        Get().Stored!.Name.ShouldBe("Padded");
+    }
+
+    [Fact]
+    public async Task A_missing_body_is_a_400_on_revision_and_writes_nothing()
+    {
+        var before = Get().Revision;
+
+        var result = await Controller().Put(null!, CancellationToken.None);
+
+        Body<PwaSettingsErrors>(result, 400).Errors.ShouldContain(e => e.Field == "revision" && e.Message.Length > 0);
+        Get().Revision.ShouldBe(before);
+    }
+
+    [Fact]
+    public async Task A_missing_revision_is_a_400_on_revision_and_writes_nothing()
+    {
+        var before = Get().Revision;
+
+        var result = await Controller().Put(new PwaSettingsSaveRequest
+        {
+            Manifest = new PwaManifestSettings { Name = "Nope" },
+        }, CancellationToken.None);
+
+        Body<PwaSettingsErrors>(result, 400).Errors.ShouldContain(e => e.Field == "revision");
+        Get().Revision.ShouldBe(before);
+        Get().Stored.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_null_manifest_is_a_400_on_manifest_and_does_not_clear_saved_fields()
+    {
+        var saved = Body<PwaSettingsSaveResult>(await PutAsync(Get().Revision, m => m.Name = "Kept"), 200);
+
+        var result = await Controller().Put(new PwaSettingsSaveRequest
+        {
+            Revision = saved.Revision,
+            Manifest = null,
+        }, CancellationToken.None);
+
+        Body<PwaSettingsErrors>(result, 400).Errors.ShouldContain(e => e.Field == "manifest");
+        Get().Stored!.Name.ShouldBe("Kept");
+        Get().Revision.ShouldBe(saved.Revision);
+    }
+
+    [Fact]
+    public async Task An_explicit_manifest_with_every_field_null_is_a_valid_save_that_clears_them()
+    {
+        var saved = Body<PwaSettingsSaveResult>(await PutAsync(Get().Revision, m => m.Name = "Gone"), 200);
+
+        var cleared = Body<PwaSettingsSaveResult>(await PutAsync(saved.Revision, _ => { }), 200);
+
+        cleared.Revision.ShouldBe(saved.Revision + 1);
+        Get().Stored.ShouldBeNull();
+    }
 
     [Theory]
     [MemberData(nameof(BadFields))]
@@ -210,6 +285,8 @@ public class PwaSettingsApiTests : IDisposable
     /// A site built from its own configuration, so the readiness outcome before a save is chosen by
     /// the test rather than by the shared fixture.
     /// </summary>
+    private readonly StubFactory _factory = new();
+
     private PwaSettingsController ControllerFor(Dictionary<string, string?> settings, out PwaOptions options)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
@@ -218,7 +295,7 @@ public class PwaSettingsApiTests : IDisposable
 
         var readiness = new PwaReadinessService(
             monitor,
-            new StubFactory(),
+            _factory,
             _site.Resolve<IWebHostEnvironment>(),
             _site.Resolve<IDocumentUrlService>(),
             new StubPublicAccess());
@@ -243,22 +320,68 @@ public class PwaSettingsApiTests : IDisposable
         ["BaryoDev:Pwa:Manifest:Icons:1:Sizes"] = "512x512",
     };
 
-    private async Task<PwaReadiness> ReadinessOf(PwaOptions options)
-    {
-        var readiness = new PwaReadinessService(
+    private List<(string Field, PwaCheck Check)> EditableChecksOf(PwaOptions options) =>
+        new PwaReadinessService(
             new StaticOptionsMonitor(options),
-            new StubFactory(),
+            _factory,
+            _site.Resolve<IWebHostEnvironment>(),
+            _site.Resolve<IDocumentUrlService>(),
+            new StubPublicAccess()).EditableChecks(options);
+
+    [Fact]
+    public void The_editable_checks_map_each_field_to_the_check_name_the_dashboard_shows()
+    {
+        var checks = EditableChecksOf(new PwaOptions());
+
+        checks.Select(c => (c.Field, c.Check.Name)).ShouldBe(
+        [
+            ("name", "Manifest has a name"),
+            ("display", "Display mode is app-like"),
+            ("startUrl", "Start URL has content"),
+        ]);
+    }
+
+    [Fact]
+    public async Task The_editable_checks_are_the_same_checks_the_full_readiness_list_runs()
+    {
+        var options = new PwaOptions();
+        var service = new PwaReadinessService(
+            new StaticOptionsMonitor(options),
+            _factory,
             _site.Resolve<IWebHostEnvironment>(),
             _site.Resolve<IDocumentUrlService>(),
             new StubPublicAccess());
-        return await readiness.CheckAsync(Context().HttpContext.Request, options, CancellationToken.None);
+
+        var full = await service.CheckAsync(Context().HttpContext.Request);
+
+        foreach (var (_, check) in service.EditableChecks(options))
+        {
+            full.Checks.ShouldContain(c => c.Name == check.Name);
+        }
+    }
+
+    [Fact]
+    public async Task A_save_makes_no_outbound_request_even_with_an_absolute_icon_url()
+    {
+        var settings = Installable();
+        settings["BaryoDev:Pwa:Manifest:Icons:0:Src"] = "https://cdn.example/icon-192.png";
+        var controller = ControllerFor(settings, out _);
+
+        var result = await controller.Put(new PwaSettingsSaveRequest
+        {
+            Revision = _store.Read().Revision,
+            Manifest = new PwaManifestSettings { ThemeColor = "#123456" },
+        }, CancellationToken.None);
+
+        Body<PwaSettingsSaveResult>(result, 200);
+        _factory.Calls.ShouldBe(0);
     }
 
     [Fact]
     public async Task A_display_that_would_make_an_installable_site_uninstallable_is_a_400_on_display()
     {
         var controller = ControllerFor(Installable(), out var options);
-        (await ReadinessOf(options)).Installable.ShouldBeTrue("the precondition: installable before the save");
+        EditableChecksOf(options).ShouldAllBe(c => c.Check.Passed, "the precondition: all pass before the save");
         var before = _store.Read().Revision;
 
         var result = await controller.Put(new PwaSettingsSaveRequest
@@ -275,7 +398,7 @@ public class PwaSettingsApiTests : IDisposable
     public async Task A_check_that_already_fails_is_only_a_warning_so_the_save_goes_through()
     {
         var controller = ControllerFor(Installable("browser"), out var options);
-        (await ReadinessOf(options)).Installable.ShouldBeFalse("the precondition: display already fails");
+        EditableChecksOf(options).ShouldContain(c => c.Field == "display" && !c.Check.Passed);
         var before = _store.Read().Revision;
 
         var result = await controller.Put(new PwaSettingsSaveRequest
@@ -304,7 +427,7 @@ public class PwaSettingsApiTests : IDisposable
     }
 
     [Fact]
-    public async Task An_advisory_failure_after_the_save_is_a_warning_not_an_error()
+    public async Task An_advisory_failure_elsewhere_is_not_reported_by_a_save()
     {
         var settings = Installable();
         settings["BaryoDev:Pwa:Manifest:Shortcuts:0:Url"] = "/demo.html";
@@ -316,7 +439,7 @@ public class PwaSettingsApiTests : IDisposable
             Manifest = new PwaManifestSettings { ThemeColor = "#123456" },
         }, CancellationToken.None);
 
-        Body<PwaSettingsSaveResult>(result, 200).Warnings.ShouldContain(w => w.StartsWith("App shortcuts"));
+        Body<PwaSettingsSaveResult>(result, 200).Warnings.ShouldBeEmpty();
     }
 
     private sealed class StaticOptionsMonitor(PwaOptions value) : IOptionsMonitor<PwaOptions>
@@ -328,7 +451,13 @@ public class PwaSettingsApiTests : IDisposable
 
     private sealed class StubFactory : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new(new NotFoundHandler());
+        public int Calls { get; private set; }
+
+        public HttpClient CreateClient(string name)
+        {
+            Calls++;
+            return new(new NotFoundHandler());
+        }
 
         private sealed class NotFoundHandler : HttpMessageHandler
         {
