@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install the app</title>
+<style>
+  [hidden] { display: none !important; }
+  body { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin: 0; color: #1b1721; background: #fff; }
+  main { max-width: 32rem; margin: 0 auto; padding: 2rem 1.25rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 1rem; }
+  ol { padding-left: 1.25rem; }
+  li { margin-bottom: .5rem; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: .65rem 1.2rem; background: #6B2D5C; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .note { color: #555; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Install the app</h1>
+
+  <section id="installed" hidden>
+    <p>This app is already installed on this device. You are using it now.</p>
+  </section>
+
+  <section id="chromium" hidden>
+    <p><button id="install-button" type="button" disabled>Install</button></p>
+    <div id="chromium-manual">
+      <p>Your browser has not offered to install this site yet. You can still do it from the menu:</p>
+      <ol>
+        <li>Open the browser menu (the three dots).</li>
+        <li>Choose <strong>Install app</strong>, or <strong>Add to Home screen</strong> on Android.</li>
+        <li>Confirm.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="ios" hidden>
+    <ol>
+      <li>Tap the <strong>Share</strong> button in Safari.</li>
+      <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+      <li>Tap <strong>Add</strong>.</li>
+    </ol>
+  </section>
+
+  <section id="ios-other-browser" hidden>
+    <p>On iPhone and iPad this needs Safari. Open this page in Safari, then tap Share and <strong>Add to Home Screen</strong>.</p>
+  </section>
+
+  <section id="unsupported" hidden>
+    <p>This browser cannot install this app. Open this page in Chrome, Edge or Safari to install it.</p>
+  </section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var ua = navigator.userAgent;
+  var deferred = null;
+
+  function show(id) { document.getElementById(id).hidden = false; }
+  function hide(id) { document.getElementById(id).hidden = true; }
+
+  function isInstalled() {
+    return (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+           navigator.standalone === true;
+  }
+
+  var ios = /iphone|ipad|ipod/i.test(ua) ||
+            (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  var iosSafari = ios && !/CriOS|FxiOS|EdgiOS|OPiOS|GSA\//.test(ua);
+  var chromium = !ios && /Chrome\/|Chromium\//.test(ua);
+
+  var button = document.getElementById("install-button");
+
+  // Held rather than acted on: the browser only allows prompt() from a click. preventDefault
+  // stops Chromium showing its own mini-infobar over the page.
+  window.addEventListener("beforeinstallprompt", function (e) {
+    e.preventDefault();
+    deferred = e;
+    button.disabled = false;
+    hide("chromium-manual");
+  });
+
+  button.addEventListener("click", function () {
+    if (!deferred) return;
+    var ev = deferred;
+    deferred = null;
+    button.disabled = true;
+    ev.prompt();
+  });
+
+  window.addEventListener("appinstalled", function () {
+    ["chromium", "ios", "ios-other-browser", "unsupported"].forEach(hide);
+    show("installed");
+  });
+
+  if (isInstalled()) show("installed");
+  else if (iosSafari) show("ios");
+  else if (ios) show("ios-other-browser");
+  else if (chromium) show("chromium");
+  else show("unsupported");
+})();
+</script>
+</body>
+</html>

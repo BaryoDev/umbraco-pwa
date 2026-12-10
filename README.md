@@ -302,6 +302,39 @@ is best-effort telemetry, so a client should never retry over it, and an answer 
 the report's content would let an anonymous caller probe which device ids exist. Malformed
 requests are rejected on shape: `400`, `415` or `413`.
 
+## An install page you can link to
+
+A page whose only job is to get a visitor to install the app, so you can put its address in an
+email or behind a QR code. The install gesture differs by browser and most visitors do not know it,
+so the page detects the browser and shows only the steps that apply:
+
+- Android and desktop Chromium: an Install button, enabled once the browser fires
+  `beforeinstallprompt`, and the menu steps until then.
+- iPhone and iPad Safari: Share, then Add to Home Screen. Other iOS browsers are told to open Safari.
+- Any other browser: a line saying it cannot install the app.
+- Already installed (`display-mode: standalone` or `navigator.standalone`): a line saying so.
+
+The example is [`tests/TestSite/wwwroot/install.html`](tests/TestSite/wwwroot/install.html). It is
+one file with inline CSS and JavaScript, no build step and no requests to other hosts, and a
+browser test runs it in Chromium on every change.
+
+To use it:
+
+1. Copy the file to `wwwroot/install.html` in your site, or paste its `<style>`, markup and
+   `<script>` into a content template. Edit the wording and the button colour.
+2. Add the page to `InstallPrompt.HideOnPaths`, so the package's own banner does not appear on a
+   page that is already about installing:
+
+   ```jsonc
+   "InstallPrompt": { "HideOnPaths": ["/umbraco", "/install.html"] }
+   ```
+
+   Setting the list replaces the default, so keep `/umbraco`. For a content template use that
+   page's URL instead.
+3. Link to `/install.html`.
+
+It uses no absolute paths, so it works unchanged when the site is mounted under a path base.
+
 ## One site per install
 
 The package serves one manifest from one options object to every hostname that reaches the
