@@ -236,12 +236,22 @@ jobs:
         run: pwsh tests/BaryoDev.Umbraco.Pwa.Browser.Tests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
 
       - name: Test
+        env:
+          PWA_SCREENSHOT_DIR: ${{ github.workspace }}/backoffice-screenshots
         run: >
           dotnet test tests/BaryoDev.Umbraco.Pwa.Browser.Tests
           -c Release --no-build
           --logger "trx;LogFileName=browser.trx"
           --results-directory ${{ github.workspace }}/browserresults
           --verbosity normal
+
+      - name: Upload backoffice screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backoffice-screenshots
+          path: ${{ github.workspace }}/backoffice-screenshots
+          if-no-files-found: ignore
 
       # Same guard as the matrix job. A browser suite that silently discovers nothing exits zero,
       # and this is the one job whose whole purpose is to catch what text assertions cannot.
