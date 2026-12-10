@@ -87,21 +87,68 @@ public class ContentSyncBehaviourTests
         await Dispatch(worker);
         await WaitFor(async () => await Mark(worker.Page) == "stub-1");
 
-        await StubUrls("/sync-stub/boom", "/sync-stub/b");
+        await StubUrls("/sync-stub/flaky", "/sync-stub/b");
         await Dispatch(worker);
         await WaitFor(async () => (await ShellKeys(worker.Page)).Contains("/sync-stub/b"));
         await Task.Delay(1000);
 
-        // The public page is stored while the failing one holds the mark back.
+        // The public page is stored while the failing one holds the mark back as a pending batch.
         (await ShellKeys(worker.Page)).ShouldContain("/sync-stub/b");
-        (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/boom");
+        (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/flaky");
         (await Mark(worker.Page)).ShouldBe("stub-1");
+        (await Pending(worker.Page)).ShouldBe(new[] { "/sync-stub/flaky" });
         (await StubSince()).ShouldBe(new[] { "", "stub-1" });
 
-        await StubUrls("/sync-stub/b");
+        await StubState(1, flaky: false);
         await Dispatch(worker);
-        await WaitFor(async () => await Mark(worker.Page) == "stub-3");
-        (await StubSince()).ShouldBe(new[] { "", "stub-1", "stub-1" });
+        await WaitFor(async () => await Mark(worker.Page) == "stub-2");
+        (await ShellKeys(worker.Page)).ShouldContain("/sync-stub/flaky");
+        (await Pending(worker.Page)).ShouldBeNull();
+        (await StubSince()).ShouldBe(new[] { "", "stub-1" });
+    }
+
+    [Fact]
+    public async Task A_page_republished_while_a_batch_is_pending_is_fetched_again_after_the_batch_finishes()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+        await Seed(worker);
+
+        await StubUrls("/sync-stub/mutable", "/sync-stub/flaky");
+        await Dispatch(worker);
+        await WaitFor(async () => (await ShellKeys(worker.Page)).Contains("/sync-stub/mutable"));
+        await WaitFor(async () => (await Pending(worker.Page)) is not null);
+        (await CachedBody(worker.Page, "/sync-stub/mutable")).ShouldContain("mutable version 1");
+
+        // The page is republished and the failing one recovers. The endpoint is not asked in run 2.
+        await StubState(2, flaky: false);
+        await Dispatch(worker);
+        await WaitFor(async () => await Mark(worker.Page) == "stub-2");
+        (await StubSince()).ShouldBe(new[] { "", "stub-1" });
+        (await CachedBody(worker.Page, "/sync-stub/mutable")).ShouldContain("mutable version 1");
+
+        // The next request carries the target mark and lists the republished page again.
+        await StubUrls("/sync-stub/mutable");
+        await Dispatch(worker);
+        await WaitFor(async () => (await StubSince()).Length == 3);
+        await WaitFor(async () => (await CachedBody(worker.Page, "/sync-stub/mutable")).Contains("mutable version 2"));
+        (await StubSince()).ShouldBe(new[] { "", "stub-1", "stub-2" });
+    }
+
+    [Fact]
+    public async Task A_page_the_browser_http_cache_holds_is_still_fetched_from_the_server_on_every_sync()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+
+        await StubUrls("/sync-stub/cached");
+        await Dispatch(worker);
+        await WaitFor(async () => await Mark(worker.Page) == "stub-1");
+        (await CachedBody(worker.Page, "/sync-stub/cached")).ShouldContain("cached body 1");
+
+        await Dispatch(worker);
+        await WaitFor(async () => await Mark(worker.Page) == "stub-2");
+        (await CachedBody(worker.Page, "/sync-stub/cached")).ShouldContain("cached body 2");
     }
 
     [Fact]
@@ -171,7 +218,7 @@ public class ContentSyncBehaviourTests
     }
 
     [Fact]
-    public async Task A_run_over_four_megabytes_keeps_the_mark_and_the_same_list_finishes_on_the_next_run()
+    public async Task A_run_over_four_megabytes_keeps_the_mark_and_the_pending_page_finishes_on_the_next_run()
     {
         await StubReset();
         var worker = await Start("/sync-stub-sw.js");
@@ -186,11 +233,50 @@ public class ContentSyncBehaviourTests
         (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/fat-5");
         (await Mark(worker.Page)).ShouldBe("stub-1");
 
+        (await Pending(worker.Page)).ShouldBe(new[] { "/sync-stub/fat-5" });
+
         await Dispatch(worker);
-        await WaitFor(async () => await Mark(worker.Page) == "stub-3");
+        await WaitFor(async () => await Mark(worker.Page) == "stub-2");
         (await ShellKeys(worker.Page)).ShouldContain("/sync-stub/fat-5");
+        (await StubSince()).ShouldBe(new[] { "", "stub-1" });
         foreach (var n in new[] { "fat-1", "fat-2", "fat-3", "fat-4" })
             (await Hits("/sync-stub/" + n)).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_page_within_one_megabyte_that_does_not_fit_in_what_is_left_stops_the_run_and_is_cached_by_the_next()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+        await Seed(worker);
+
+        // chunk-5 has no Content-Length and is about 900 KB, with about 600 KB of the run left.
+        await StubUrls("/sync-stub/fat-1", "/sync-stub/fat-2", "/sync-stub/fat-3", "/sync-stub/fat-4", "/sync-stub/chunk-5");
+        await Dispatch(worker);
+        await WaitFor(async () => (await Pending(worker.Page)) is not null);
+
+        (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/chunk-5");
+        (await Mark(worker.Page)).ShouldBe("stub-1");
+        (await Pending(worker.Page)).ShouldBe(new[] { "/sync-stub/chunk-5" });
+
+        await Dispatch(worker);
+        await WaitFor(async () => await Mark(worker.Page) == "stub-2");
+        (await ShellKeys(worker.Page)).ShouldContain("/sync-stub/chunk-5");
+    }
+
+    [Fact]
+    public async Task A_page_over_one_megabyte_is_settled_even_when_little_of_the_run_is_left()
+    {
+        await StubReset();
+        var worker = await Start("/sync-stub-sw.js");
+
+        await StubUrls("/sync-stub/fat-1", "/sync-stub/fat-2", "/sync-stub/fat-3", "/sync-stub/fat-4", "/sync-stub/big");
+        await Dispatch(worker);
+        await WaitFor(async () => await Mark(worker.Page) == "stub-1");
+
+        (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/big");
+        (await ShellKeys(worker.Page)).ShouldContain("/sync-stub/fat-4");
+        (await Pending(worker.Page)).ShouldBeNull();
     }
 
     [Fact]
@@ -209,10 +295,13 @@ public class ContentSyncBehaviourTests
         (await ShellKeys(worker.Page)).ShouldNotContain("/sync-stub/busy");
         (await Mark(worker.Page)).ShouldBe("stub-1");
 
-        await Dispatch(worker);
-        await WaitFor(async () => (await StubSince()).Length == 3);
-        await Task.Delay(1000);
+        (await Pending(worker.Page)).ShouldBe(new[] { "/sync-stub/busy" });
 
+        await Dispatch(worker);
+        await Task.Delay(1500);
+
+        // The batch is pending, so the endpoint is not asked and the finished page is not fetched again.
+        (await StubSince()).ShouldBe(new[] { "", "stub-1" });
         (await Mark(worker.Page)).ShouldBe("stub-1");
         (await Hits("/sync-stub/after")).ShouldBe(1);
     }
@@ -333,6 +422,20 @@ public class ContentSyncBehaviourTests
               return r ? (await r.json()).mark : null;
             }
             """);
+
+    private static async Task<string[]?> Pending(IPage page) =>
+        await page.EvaluateAsync<string[]?>(
+            $$"""
+            async () => {
+              const r = await (await caches.open('{{MetaCache}}')).match(new URL('/__baryodev-pwa-sync', location.origin).href);
+              return r ? ((await r.json()).pending ?? null) : null;
+            }
+            """);
+
+    private async Task StubState(int version, bool flaky) =>
+        (await Http.PostAsync(
+            $"{_site.BaseUrl}/test-hooks/stub-state?version={version}&flaky={(flaky ? "true" : "false")}",
+            null)).EnsureSuccessStatusCode();
 
     private async Task Prepare() => (await Http.PostAsync(_site.BaseUrl + "/test-hooks/prepare", null)).EnsureSuccessStatusCode();
 

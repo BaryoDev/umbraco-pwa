@@ -448,8 +448,10 @@ With `ContentSync:Enabled` on, the generated worker also handles a `periodicsync
    and stores it only when a navigation would have: `200`, not `no-store` or `private`, no `Vary: Cookie`,
    not redirected. Pages are stored in the cache navigations read from, under the exact URL listed, so
    an offline navigation finds a synced page only by that exact URL;
-4. limits a page to 1 MB and a run to 4 MB. The size is checked before the body is buffered, from
-   `Content-Length` when present and otherwise while reading, which is cancelled once over the limit.
+4. limits a page to 1 MB and a run to 4 MB. Each read is limited by the page limit and by what is left
+   of the run. The size is checked before the body is buffered, from `Content-Length` when present and
+   otherwise while reading, which is cancelled once over the limit. Page fetches bypass the browser's
+   HTTP cache, so a page republished after an earlier fetch is never answered with the old body.
 
 Every fetch, the endpoint and each page, is cut off after 10 seconds where the browser supports
 `AbortSignal.timeout`. A page that times out is retried by a later run, and the pages after it are
@@ -458,12 +460,23 @@ still tried.
 The mark moves only when every listed page is either stored or will never be cacheable. These
 outcomes count as never cacheable and let the mark move: a `404`, a `410` or any other `4xx` except
 those below, a response a navigation would not store, a path the worker skips, and a single page over 1 MB.
-These keep the old mark: a network error or timeout, a `5xx`, a `408`, `425` or `429`, a list longer
-than the worker's `MaxPages` (an older worker after the option was raised; the first `MaxPages`
-are still processed), and a run that reaches the 4 MB budget (it stops there and continues where it
-stopped on the next sync, skipping the pages already stored). A page that keeps
-failing therefore holds the mark until it succeeds or ages out of the endpoint's 30 day window.
-Nothing is logged.
+These leave a page unfinished: a network error or timeout, a `5xx`, a `408`, `425` or `429`, and a run
+that reaches the 4 MB budget (a page within 1 MB that does not fit in what is left of the run stops the
+run).
+
+When a run leaves pages unfinished, the worker keeps the old mark, remembers the mark the endpoint
+returned for that batch, and keeps the list of pages from that batch that are not finished yet (at most
+`MaxPages`, each at most 2000 characters). This is the pending batch. The next run does not ask the
+endpoint: it works through the pending pages with the same rules and limits, and pages that finish
+leave the list. When the list is empty the mark moves to the one the endpoint returned for the batch.
+Because the endpoint is not asked in between, a page republished while a batch is pending is listed
+again by the request that follows, which carries the new mark. A page that keeps failing holds its batch,
+so a batch is dropped once it is more than 7 days old, and the mark then moves to the batch's mark.
+The endpoint's 30 day window also bounds how long such a page can matter.
+
+A list longer than the worker's `MaxPages` (an older worker after the option was raised) is handled
+differently: the first `MaxPages` are processed, but no pending batch and no new mark is stored, and the
+next run asks again. Nothing is logged.
 
 Registering the periodic sync from the page is not part of this change and comes with the next one, so
 until then no browser sends the event.

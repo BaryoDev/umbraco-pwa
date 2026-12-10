@@ -264,15 +264,49 @@ if (builder.Configuration["PwaTestHooks"] == "true")
     {
         SyncHooks.StubUrls = [];
         SyncHooks.StubSince.Clear();
+        SyncHooks.StubVersion = 1;
+        SyncHooks.StubFlaky = true;
+        SyncHooks.CachedServed = 0;
+        return Results.Ok();
+    });
+
+    // Changes what the "mutable" page says and whether the "flaky" page answers 500.
+    app.MapPost("/test-hooks/stub-state", (int version, bool flaky) =>
+    {
+        SyncHooks.StubVersion = version;
+        SyncHooks.StubFlaky = flaky;
         return Results.Ok();
     });
 
     app.MapGet("/test-hooks/stub-since",() => Results.Json(SyncHooks.StubSince));
 
-    app.MapGet("/sync-stub/{name}", (string name, HttpContext context) =>
+    app.MapGet("/sync-stub/{name}", async (string name, HttpContext context) =>
     {
         switch (name)
         {
+            case "flaky":
+                if (SyncHooks.StubFlaky) return Results.Text("flaky", statusCode: 500);
+                break;
+            case "mutable":
+                return Results.Text(
+                    "<!doctype html><html><body>mutable version " + SyncHooks.StubVersion + "</body></html>",
+                    "text/html; charset=utf-8");
+            case "cached":
+                // Cacheable by the browser for a day, with a body that is new on every request.
+                context.Response.Headers.CacheControl = "public, max-age=86400";
+                return Results.Text(
+                    "<!doctype html><html><body>cached body " + Interlocked.Increment(ref SyncHooks.CachedServed) + "</body></html>",
+                    "text/html; charset=utf-8");
+            case "chunk-5":
+                // No Content-Length, so the worker cannot decide from a header.
+                context.Response.ContentType = "text/html; charset=utf-8";
+                for (var i = 0; i < 9; i++)
+                {
+                    await context.Response.WriteAsync(new string('x', 100_000));
+                    await context.Response.Body.FlushAsync();
+                }
+
+                return Results.Empty;
             case "boom":
                 return Results.Text("boom", statusCode: 500);
             case "busy":
@@ -379,6 +413,12 @@ static class SyncHooks
     public static List<string> StubUrls { get; set; } = [];
 
     public static List<string> StubSince { get; } = [];
+
+    public static int StubVersion = 1;
+
+    public static bool StubFlaky = true;
+
+    public static int CachedServed;
 
     public static void Count(string path) => HitCounts.AddOrUpdate(path.ToLowerInvariant(), 1, (_, n) => n + 1);
 

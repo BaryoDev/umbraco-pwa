@@ -706,6 +706,7 @@ const SYNC_RUN_BYTES = 4194304;
 const SYNC_URL_CHARS = 2000;
 const SYNC_LIST_BYTES = 65536;
 const SYNC_FETCH_MS = 10000;
+const SYNC_BATCH_MS = 7 * 24 * 60 * 60 * 1000;
 const SYNC_KEY = new URL("/__baryodev-pwa-sync", self.location.origin).href;
 // What a navigation sends, so a cached page is found by one whose Vary names Accept.
 const SYNC_ACCEPT =
@@ -721,28 +722,39 @@ self.addEventListener("periodicsync", (e) => {
   if (e.tag === SYNC_TAG) e.waitUntil(sync());
 });
 
+function validMark(m) {
+  return typeof m === "string" && m.length > 0 && m.length < 200;
+}
+
 function readMark() {
   return caches
     .open(META)
     .then((c) => c.match(SYNC_KEY))
     .then((r) => (r ? r.json() : null))
     .then((m) => {
-      if (!m || typeof m.mark !== "string" || m.mark.length === 0 || m.mark.length >= 200) return null;
-      const ok = Array.isArray(m.done) && m.done.length <= SYNC_MAX_PAGES && m.done.every((d) => typeof d === "string" && d.length <= SYNC_URL_CHARS);
-      return { mark: m.mark, done: ok ? m.done : [] };
+      if (!m || !validMark(m.mark)) return null;
+      const ok =
+        validMark(m.target) &&
+        typeof m.started === "number" &&
+        isFinite(m.started) &&
+        Array.isArray(m.pending) &&
+        m.pending.length > 0 &&
+        m.pending.length <= SYNC_MAX_PAGES &&
+        m.pending.every((d) => typeof d === "string" && d.length <= SYNC_URL_CHARS);
+      return { mark: m.mark, target: ok ? m.target : null, pending: ok ? m.pending : null, started: ok ? m.started : 0 };
     })
     .catch(() => null);
 }
 
-function writeMark(mark, done) {
+function writeMark(record) {
   return caches
     .open(META)
-    .then((c) => c.put(SYNC_KEY, new Response(JSON.stringify({ mark, done }), { headers: { "Content-Type": "application/json" } })))
+    .then((c) => c.put(SYNC_KEY, new Response(JSON.stringify(record), { headers: { "Content-Type": "application/json" } })))
     .catch(() => {});
 }
 
 // Settled means cached or never cacheable. Anything transient is unsettled and keeps the old mark,
-// and the pages already settled for that mark are remembered so the next run skips them.
+// and the pages not yet settled are kept as a pending batch for the next run.
 const SYNC_SETTLED = 0;
 const SYNC_RETRY = 1;
 const SYNC_STOP = 2;
@@ -775,29 +787,35 @@ async function readCapped(resp, cap) {
 }
 
 async function syncPage(u, run) {
-  if (typeof u !== "string" || !u.startsWith("/") || u.startsWith("//")) return SYNC_SETTLED;
+  if (typeof u !== "string" || u.length > SYNC_URL_CHARS || !u.startsWith("/") || u.startsWith("//")) return SYNC_SETTLED;
   const url = new URL(u, self.location.origin);
   if (url.origin !== self.location.origin) return SYNC_SETTLED;
 
   const path = normalisePath(url.pathname);
   if (isSkipped(path) || path.startsWith(API_PREFIX)) return SYNC_SETTLED;
 
+  const remaining = SYNC_RUN_BYTES - run.bytes;
+  if (remaining <= 0) return SYNC_STOP;
+
   // Omitted credentials, so a signed-in member's variant of a page is never what gets cached.
-  const req = new Request(url.href, { credentials: "omit", headers: { Accept: SYNC_ACCEPT } });
+  // No-store, so the HTTP cache cannot answer with a body from before a republish.
+  const req = new Request(url.href, { credentials: "omit", cache: "no-store", headers: { Accept: SYNC_ACCEPT } });
   let blob;
   let resp;
   try {
     resp = await fetch(req, { signal: syncSignal() });
     if (resp.status >= 500 || resp.status === 408 || resp.status === 425 || resp.status === 429) return SYNC_RETRY;
     if (!storable(resp)) return SYNC_SETTLED;
-    blob = await readCapped(resp, SYNC_PAGE_BYTES);
+    const length = resp.headers.get("Content-Length");
+    // Over the page limit will never fit, so it is settled. Within it but over what is left of the
+    // run, the run stops and the page stays pending.
+    if (length !== null && Number(length) > SYNC_PAGE_BYTES) return SYNC_SETTLED;
+    if (length !== null && Number(length) > remaining) return SYNC_STOP;
+    blob = await readCapped(resp, Math.min(SYNC_PAGE_BYTES, remaining));
   } catch (e) {
     return SYNC_RETRY;
   }
-  // A page over its own budget will never fit, so it is settled.
-  if (!blob) return SYNC_SETTLED;
-  // Not stored, so the run stops here and the next one continues with this page.
-  if (run.bytes + blob.size > SYNC_RUN_BYTES) return SYNC_STOP;
+  if (!blob) return remaining < SYNC_PAGE_BYTES ? SYNC_STOP : SYNC_SETTLED;
 
   // Fetch exposes the decoded body, so these headers would describe bytes that are not stored.
   const headers = new Headers(resp.headers);
@@ -812,9 +830,43 @@ async function syncPage(u, run) {
   return SYNC_SETTLED;
 }
 
+// Returns the URLs that did not settle, in order. Once the run stops, the rest are left unsettled.
+async function syncUrls(urls, run) {
+  const left = [];
+  let stopped = false;
+  for (const u of urls) {
+    if (stopped) {
+      left.push(u);
+      continue;
+    }
+    const outcome = await syncPage(u, run);
+    if (outcome === SYNC_SETTLED) continue;
+    left.push(u);
+    if (outcome === SYNC_STOP) stopped = true;
+  }
+  return left;
+}
+
 async function sync() {
   try {
-    const stored = await readMark();
+    let stored = await readMark();
+    const run = { bytes: 0 };
+
+    if (stored && stored.pending && Date.now() - stored.started > SYNC_BATCH_MS) {
+      // A page that keeps failing must not pin the worker, so an old batch is dropped.
+      stored = { mark: stored.target, target: null, pending: null, started: 0 };
+      await writeMark({ mark: stored.mark });
+    }
+
+    // The endpoint is not asked while a batch is pending. A page republished meanwhile has a publish
+    // time after target, so the request after target lists it again and it is fetched anew.
+    if (stored && stored.pending) {
+      const left = await syncUrls(stored.pending, run);
+      if (left.length === 0) await writeMark({ mark: stored.target });
+      else await writeMark({ mark: stored.mark, target: stored.target, pending: left, started: stored.started });
+      return;
+    }
+
     const resp = await fetch(SYNC_URL + (stored ? "?since=" + encodeURIComponent(stored.mark): ""), {
       credentials: "omit",
       cache: "no-store",
@@ -825,25 +877,14 @@ async function sync() {
     const raw = await readCapped(resp, SYNC_LIST_BYTES);
     if (!raw) return;
     const body = JSON.parse(await raw.text());
-    if (!body || typeof body.mark !== "string" || body.mark.length === 0 || body.mark.length >= 200 || !Array.isArray(body.urls)) return;
+    if (!body || !validMark(body.mark) || !Array.isArray(body.urls)) return;
 
-    const run = { bytes: 0 };
-    // A list longer than this worker's cap leaves a tail it never sees, so the mark must not move.
-    let settled = body.urls.length <= SYNC_MAX_PAGES;
-    const done = stored ? stored.done.slice() : [];
-    const skip = new Set(done);
-    for (const u of body.urls.slice(0, SYNC_MAX_PAGES)) {
-      if (skip.has(u)) continue;
-      const outcome = await syncPage(u, run);
-      if (outcome === SYNC_SETTLED) {
-        if (typeof u === "string" && u.length <= SYNC_URL_CHARS && done.length < SYNC_MAX_PAGES) done.push(u);
-      } else {
-        settled = false;
-        if (outcome === SYNC_STOP) break;
-      }
-    }
-    if (settled) await writeMark(body.mark, []);
-    else if (stored) await writeMark(stored.mark, done);
+    const left = await syncUrls(body.urls.slice(0, SYNC_MAX_PAGES), run);
+    // A list longer than this worker's cap leaves a tail it never sees, so it is not trusted:
+    // no new mark and no batch, and the next run asks again.
+    if (body.urls.length > SYNC_MAX_PAGES) return;
+    if (left.length === 0) await writeMark({ mark: body.mark });
+    else if (stored) await writeMark({ mark: stored.mark, target: body.mark, pending: left, started: Date.now() });
   } catch (e) {
     // Nothing is stored, so the next run starts from the same mark.
   }
