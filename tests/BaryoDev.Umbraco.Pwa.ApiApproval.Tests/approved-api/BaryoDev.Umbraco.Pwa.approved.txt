@@ -247,7 +247,7 @@ namespace BaryoDev.Umbraco.Pwa.Models
     public class PwaSettingsSaveRequest
     {
         public PwaSettingsSaveRequest() { }
-        public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings Manifest { get; set; }
+        public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings? Manifest { get; set; }
         public long? Revision { get; set; }
     }
     public class PwaSettingsSaveResult
