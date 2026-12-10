@@ -4,6 +4,7 @@ using BaryoDev.Umbraco.Pwa.Persistence;
 using BaryoDev.Umbraco.Pwa.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Configuration.Models;
@@ -45,22 +46,16 @@ public class PwaChangesController : ControllerBase
     private readonly IDocumentUrlService _documentUrls;
     private readonly ILanguageService _languages;
 
-    public PwaChangesController(
-        IOptionsMonitor<PwaOptions> options,
-        IOptionsMonitor<RequestHandlerSettings> requestHandler,
-        IScopeProvider scopeProvider,
-        IEntityService entities,
-        IPublicAccessService publicAccess,
-        IDocumentUrlService documentUrls,
-        ILanguageService languages)
+    // Resolved from the provider so the public constructor does not change when a dependency does.
+    public PwaChangesController(IServiceProvider services)
     {
-        _options = options;
-        _requestHandler = requestHandler;
-        _scopeProvider = scopeProvider;
-        _entities = entities;
-        _publicAccess = publicAccess;
-        _documentUrls = documentUrls;
-        _languages = languages;
+        _options = services.GetRequiredService<IOptionsMonitor<PwaOptions>>();
+        _requestHandler = services.GetRequiredService<IOptionsMonitor<RequestHandlerSettings>>();
+        _scopeProvider = services.GetRequiredService<IScopeProvider>();
+        _entities = services.GetRequiredService<IEntityService>();
+        _publicAccess = services.GetRequiredService<IPublicAccessService>();
+        _documentUrls = services.GetRequiredService<IDocumentUrlService>();
+        _languages = services.GetRequiredService<ILanguageService>();
     }
 
     [HttpGet("changes")]

@@ -18,7 +18,7 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
     [Microsoft.AspNetCore.Mvc.Route("umbraco/pwa/api")]
     public class PwaChangesController : Microsoft.AspNetCore.Mvc.ControllerBase
     {
-        public PwaChangesController(Microsoft.Extensions.Options.IOptionsMonitor<BaryoDev.Umbraco.Pwa.PwaOptions> options, Microsoft.Extensions.Options.IOptionsMonitor<Umbraco.Cms.Core.Configuration.Models.RequestHandlerSettings> requestHandler, Umbraco.Cms.Infrastructure.Scoping.IScopeProvider scopeProvider, Umbraco.Cms.Core.Services.IContentService contentService, Umbraco.Cms.Core.Services.IPublicAccessService publicAccess, Umbraco.Cms.Core.Services.IDocumentUrlService documentUrls, Umbraco.Cms.Core.Services.ILanguageService languages) { }
+        public PwaChangesController(System.IServiceProvider services) { }
         [Microsoft.AspNetCore.Mvc.HttpGet("changes")]
         [Microsoft.AspNetCore.Mvc.ProducesResponseType(200)]
         [Microsoft.AspNetCore.Mvc.ServiceFilter(typeof(BaryoDev.Umbraco.Pwa.Controllers.PwaChangesRateLimitFilter))]
