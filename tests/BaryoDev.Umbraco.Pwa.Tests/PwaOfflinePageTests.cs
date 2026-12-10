@@ -423,6 +423,7 @@ public class PwaOfflinePageTests : IDisposable
         var url = Resolver.Resolve(page.Key).Url!;
         Choose(page);
         await WaitForWorker(w => w.Contains(FallbackLine(url)));
+        _site.Resolve<PwaOfflinePageWatch>().Key.ShouldBe(page.Key, "the overlay is not watching the chosen page");
 
         switch (how)
         {
@@ -436,6 +437,10 @@ public class PwaOfflinePageTests : IDisposable
                 Run(_editing.DeleteAsync(page.Key, Constants.Security.SuperUserKey)).Success.ShouldBeTrue();
                 break;
         }
+
+        for (var i = 0; i < 50 && Resolver.Resolve(page.Key).Resolved; i++) await Task.Delay(100);
+        var gone = Resolver.Resolve(page.Key);
+        gone.Resolved.ShouldBeFalse($"the page still resolves to {gone.Url}");
 
         await WaitForWorker(w => !w.Contains(FallbackLine(url)));
         var worker = await WorkerAsync();
