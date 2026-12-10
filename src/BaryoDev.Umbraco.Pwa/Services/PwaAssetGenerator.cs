@@ -11,6 +11,8 @@ namespace BaryoDev.Umbraco.Pwa.Services;
 public interface IPwaAssetGenerator
 {
     string Manifest();
+
+
     string ServiceWorker();
 
     /// <summary>Builds the service worker for a site mounted at <paramref name="pathBase"/>.</summary>
@@ -86,6 +88,80 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
 
     public PwaAssetGenerator(IOptionsMonitor<PwaOptions> options) => _options = options;
 
+    /// <summary>
+    /// Whether a share target action is a path on this site: one leading slash, no "//", no scheme,
+    /// no fragment, and nothing a browser could read as another URL.
+    /// </summary>
+    internal static bool IsValidShareAction(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value[0] != '/')
+        {
+            return false;
+        }
+
+        if (value.Length > 1 && value[1] == '/')
+        {
+            return false;
+        }
+
+        return !value.Any(c => c == '\\' || c == '#' || char.IsWhiteSpace(c) || char.IsControl(c));
+    }
+
+    /// <summary>"GET" or "POST" in upper case, or null for anything else.</summary>
+    internal static string? CleanShareMethod(string? value)
+    {
+        var cleaned = value?.Trim().ToUpperInvariant();
+        return cleaned is "GET" or "POST" ? cleaned : null;
+    }
+
+    /// <summary>The share target when its action and method are usable, otherwise null.</summary>
+    internal static PwaShareTarget? ValidShareTarget(PwaManifestOptions m) =>
+        m.ShareTarget is { } t && IsValidShareAction(t.Action?.Trim()) && CleanShareMethod(t.Method) is not null
+            ? t
+            : null;
+
+    /// <summary>Files with a field name and at least one accept entry, blank entries removed.</summary>
+    internal static List<(string Name, List<string> Accept)> ValidShareFiles(PwaShareTarget t) =>
+        (t.Files ?? new())
+        .Where(f => f is not null && !string.IsNullOrWhiteSpace(f.Name))
+        .Select(f => (Name: f.Name!.Trim(),
+            Accept: (f.Accept ?? new()).Where(a => !string.IsNullOrWhiteSpace(a)).Select(a => a.Trim()).ToList()))
+        .Where(f => f.Accept.Count > 0)
+        .ToList();
+
+    private static string? NonBlank(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static object? ShareTarget(PwaManifestOptions m)
+    {
+        if (ValidShareTarget(m) is not { } t)
+        {
+            return null;
+        }
+
+        var post = CleanShareMethod(t.Method) == "POST";
+        var files = post ? ValidShareFiles(t) : new();
+        var p = t.Params ?? new();
+
+        return new
+        {
+            action = t.Action!.Trim(),
+            method = post ? "POST" : "GET",
+            enctype = post
+                ? (files.Count > 0 ? "multipart/form-data" : "application/x-www-form-urlencoded")
+                : null,
+            @params = new
+            {
+                title = NonBlank(p.Title),
+                text = NonBlank(p.Text),
+                url = NonBlank(p.Url),
+                files = files.Count > 0
+                    ? files.Select(f => new { name = f.Name, accept = f.Accept })
+                    : null,
+            },
+        };
+    }
+
     public string Manifest()
     {
         var m = _options.CurrentValue.Manifest;
@@ -138,6 +214,7 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
                         : null,
                 })
                 : null,
+            share_target = ShareTarget(m),
         }, Json);
     }
 

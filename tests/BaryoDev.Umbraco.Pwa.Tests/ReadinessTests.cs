@@ -609,6 +609,157 @@ public class ReadinessTests
         }
     }
 
+    private async Task<PwaCheck> ShareTargetCheck(PwaShareTarget? target, string? scope = null)
+    {
+        var options = _site.Resolve<IOptionsMonitor<PwaOptions>>().CurrentValue;
+        var original = options.Manifest.ShareTarget;
+        var originalScope = options.Manifest.Scope;
+
+        try
+        {
+            options.Manifest.Scope = scope;
+            options.Manifest.ShareTarget = target;
+            return (await Check()).Checks.Single(c => c.Name == "Share target");
+        }
+        finally
+        {
+            options.Manifest.ShareTarget = original;
+            options.Manifest.Scope = originalScope;
+        }
+    }
+
+    private static PwaShareTarget ValidShare() => new()
+    {
+        Action = "/share",
+        Params = new PwaShareTargetParams { Url = "link" },
+    };
+
+    [Fact]
+    public async Task A_valid_share_target_passes_and_notes_that_ios_does_not_support_it()
+    {
+        var check = await ShareTargetCheck(ValidShare());
+
+        check.Passed.ShouldBeTrue();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("iOS does not support share targets");
+    }
+
+    [Fact]
+    public async Task No_share_target_passes_without_blocking()
+    {
+        var check = await ShareTargetCheck(null);
+
+        check.Passed.ShouldBeTrue();
+        check.Advisory.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_share_target_with_an_invalid_action_is_named()
+    {
+        var share = ValidShare();
+        share.Action = "https://other.example/share";
+
+        var check = await ShareTargetCheck(share);
+
+        check.Passed.ShouldBeFalse();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("Action must be a path on this site");
+    }
+
+    [Fact]
+    public async Task A_share_target_action_outside_the_scope_is_named()
+    {
+        var check = await ShareTargetCheck(ValidShare(), "/app/");
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("outside Manifest.Scope '/app/'");
+    }
+
+    [Fact]
+    public async Task A_share_target_action_inside_the_scope_passes()
+    {
+        var share = ValidShare();
+        share.Action = "/app/share";
+
+        (await ShareTargetCheck(share, "/app/")).Passed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Files_with_the_get_method_are_named()
+    {
+        var share = ValidShare();
+        share.Files = [new PwaShareTargetFile { Name = "media", Accept = ["image/*"] }];
+
+        var check = await ShareTargetCheck(share);
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("Files are declared with Method GET");
+    }
+
+    [Fact]
+    public async Task Files_with_the_post_method_pass()
+    {
+        var share = ValidShare();
+        share.Method = "POST";
+        share.Files = [new PwaShareTargetFile { Name = "media", Accept = ["image/*"] }];
+
+        (await ShareTargetCheck(share)).Passed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_post_share_target_whose_only_file_has_no_name_shares_nothing()
+    {
+        var share = new PwaShareTarget
+        {
+            Action = "/share",
+            Method = "POST",
+            Files = [new PwaShareTargetFile { Name = null, Accept = ["image/*"] }],
+        };
+
+        var check = await ShareTargetCheck(share);
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("nothing would be shared");
+        check.Detail.ShouldContain("a file entry needs a Name and at least one Accept value");
+    }
+
+    [Fact]
+    public async Task A_file_with_a_name_and_no_accept_is_named()
+    {
+        var share = ValidShare();
+        share.Method = "POST";
+        share.Files = [new PwaShareTargetFile { Name = "media", Accept = [] }];
+
+        var check = await ShareTargetCheck(share);
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("a file entry needs a Name and at least one Accept value");
+    }
+
+    [Theory]
+    [InlineData("/share#x", false)]
+    [InlineData("/share?source=pwa", true)]
+    public async Task A_share_target_action_with_a_fragment_is_named_and_a_query_is_kept(string action, bool passes)
+    {
+        var share = ValidShare();
+        share.Action = action;
+
+        var check = await ShareTargetCheck(share);
+
+        check.Passed.ShouldBe(passes);
+        if (!passes)
+            check.Detail.ShouldContain("Action must be a path on this site");
+    }
+
+    [Fact]
+    public async Task A_share_target_with_no_params_and_no_files_is_named()
+    {
+        var check = await ShareTargetCheck(new PwaShareTarget { Action = "/share" });
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("nothing would be shared");
+    }
+
     [Fact]
     public async Task An_svg_icon_with_sizes_any_counts_as_large_enough()
     {
