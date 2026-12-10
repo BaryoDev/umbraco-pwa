@@ -302,6 +302,7 @@ if (builder.Configuration["PwaTestHooks"] == "true")
         return Results.Text(worker, "text/javascript");
     });
 }
+if (app.Configuration.GetValue<bool>("PwaTestSite:OfflineHooks")) OfflineFixtureHooks.Map(app);
 
 await app.RunAsync();
 

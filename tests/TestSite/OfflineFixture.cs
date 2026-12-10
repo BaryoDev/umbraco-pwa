@@ -1,0 +1,139 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ViewEngines;
+using Umbraco.Cms.Core;
+using Umbraco.Cms.Core.Cache;
+using Umbraco.Cms.Core.Models;
+using Umbraco.Cms.Core.Models.ContentEditing;
+using Umbraco.Cms.Core.Models.ContentPublishing;
+using Umbraco.Cms.Core.Models.PublishedContent;
+using Umbraco.Cms.Core.Routing;
+using Umbraco.Cms.Core.Services;
+using Umbraco.Cms.Core.Strings;
+using Umbraco.Cms.Core.Web;
+using Umbraco.Cms.Web.Common.Controllers;
+
+// Renders the offline fixture node without a template, which this host does not have. Umbraco hands
+// a request for a node of type pwaOfflineFixture to the controller of the same name.
+public class PwaOfflineFixtureController : RenderController
+{
+    public const string Html =
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Offline fixture page</title>"
+        + "<link rel=\"stylesheet\" href=\"/offline-fixture.css\">"
+        + "<link rel=\"stylesheet\" href=\"/offline-fixture-broken.css\">"
+        + "<link rel=\"stylesheet\" href=\"https://cross-origin.invalid/offline-fixture-cross.css\">"
+        + "<script src=\"/umbraco/offline-fixture-backoffice.js\"></script></head>"
+        + "<body><h1 id=\"offline-fixture\">Offline from content</h1></body></html>";
+
+    public PwaOfflineFixtureController(
+        ILogger<RenderController> logger,
+        ICompositeViewEngine compositeViewEngine,
+        IUmbracoContextAccessor umbracoContextAccessor)
+        : base(logger, compositeViewEngine, umbracoContextAccessor)
+    {
+    }
+
+    public override IActionResult Index() => Content(Html, "text/html; charset=utf-8");
+}
+
+// Hooks for the browser tests that need a real content node as the offline page. Mapped only when
+// PwaTestSite:OfflineHooks is true, which the browser fixture sets and the public demo never does.
+// They write the stored settings row directly because the settings API needs a backoffice token.
+public static class OfflineFixtureHooks
+{
+    private const string TypeAlias = "pwaOfflineFixture";
+    private const string SettingsKey = "BaryoDevPwa:Settings";
+    private static readonly Guid SettingsRefresher = new("7e3c9a52-4b1d-4f6e-9a0c-5d2b8e61f3a7");
+    private static readonly Uri Local = new("http://localhost/");
+    private static Guid _home;
+    private static Guid _node;
+
+    public static void Map(WebApplication app)
+    {
+        app.MapPost("/test-offline/pick", async (
+            IContentTypeService types,
+            IEntityService entities,
+            IContentEditingService editing,
+            IContentPublishingService publishing,
+            IShortStringHelper shortStrings,
+            IPublishedUrlProvider urls,
+            IUmbracoContextFactory contexts,
+            IKeyValueService keyValues,
+            CacheRefresherCollection refreshers) =>
+        {
+            if (types.Get(TypeAlias) is null)
+            {
+                var type = new ContentType(shortStrings, -1)
+                {
+                    Alias = TypeAlias,
+                    Name = "PWA offline fixture",
+                    AllowedAsRoot = true,
+                };
+                await types.CreateAsync(type, Constants.Security.SuperUserKey);
+            }
+
+            // Members that are the same in Umbraco 16, 17 and 18: the editing and publishing
+            // services to write, the entity service to read.
+            // The first root page answers at "/". A root made before the fixture page keeps that page on a URL of its own.
+            if (_home == Guid.Empty || entities.Get(_home, UmbracoObjectTypes.Document) is null)
+            {
+                var home = await editing.CreateAsync(
+                    new ContentCreateModel
+                    {
+                        ContentTypeKey = types.Get(TypeAlias)!.Key,
+                        ParentKey = null,
+                        Variants = [new VariantModel { Name = "Offline fixture home" }],
+                        Properties = [],
+                    },
+                    Constants.Security.SuperUserKey);
+                _home = home.Result.Content!.Key;
+                await publishing.PublishAsync(_home, [new CulturePublishScheduleModel { Culture = "*" }], Constants.Security.SuperUserKey);
+            }
+
+            if (_node == Guid.Empty || entities.Get(_node, UmbracoObjectTypes.Document) is null)
+            {
+                var created = await editing.CreateAsync(
+                    new ContentCreateModel
+                    {
+                        ContentTypeKey = types.Get(TypeAlias)!.Key,
+                        ParentKey = null,
+                        Variants = [new VariantModel { Name = "Offline fixture" }],
+                        Properties = [],
+                    },
+                    Constants.Security.SuperUserKey);
+                _node = created.Result.Content!.Key;
+            }
+
+            // Publishing a published page again is harmless, and it keeps a retry from needing to read the state.
+            await publishing.PublishAsync(_node, [new CulturePublishScheduleModel { Culture = "*" }], Constants.Security.SuperUserKey);
+
+            var url = "#";
+            for (var i = 0; i < 50 && url == "#"; i++)
+            {
+                using (contexts.EnsureUmbracoContext())
+                {
+                    url = urls.GetUrl(_node, UrlMode.Relative, null, Local);
+                }
+
+                if (url == "#") await Task.Delay(100);
+            }
+
+            Write(keyValues, refreshers, new { revision = DateTime.UtcNow.Ticks, manifest = new { }, offlinePage = new { documentKey = _node } });
+            return Results.Json(new { key = _node, url });
+        });
+
+        app.MapGet("/offline-fixture-broken.css", () => Results.StatusCode(500));
+
+        app.MapPost("/test-offline/clear", (IKeyValueService keyValues, CacheRefresherCollection refreshers) =>
+        {
+            Write(keyValues, refreshers, new { revision = DateTime.UtcNow.Ticks, manifest = new { } });
+            return Results.Ok();
+        });
+    }
+
+    private static void Write(IKeyValueService keyValues, CacheRefresherCollection refreshers, object document)
+    {
+        keyValues.SetValue(SettingsKey, JsonSerializer.Serialize(document, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        refreshers[SettingsRefresher]!.RefreshAll();
+    }
+}

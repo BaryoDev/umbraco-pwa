@@ -824,6 +824,55 @@ public class GeneratedAssetTests
     }
 
     [Fact]
+    public void A_worker_on_the_default_fallback_has_none_of_the_asset_precache_code()
+    {
+        var worker = Generator().ServiceWorker();
+
+        worker.ShouldNotContain("precacheFallbackAssets");
+        worker.ShouldNotContain("fallbackAssetUrls");
+        worker.ShouldNotContain("FALLBACK_ASSET_LIMIT");
+        worker.ShouldContain("return caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_configured_or_chosen_fallback_precaches_the_page_assets_through_the_guarded_writes(bool chosen)
+    {
+        var worker = Generator(o =>
+        {
+            if (chosen) o.ServiceWorker.PrecacheFallbackAssets = true;
+            else o.ServiceWorker.NavigationFallback = "/offline";
+        }).ServiceWorker();
+        var lines = worker.Split('\n');
+
+        worker.ShouldContain("await precacheFallbackAssets(copy);");
+        worker.IndexOf("c.put(NAV_FALLBACK, repaired)", StringComparison.Ordinal)
+            .ShouldBeLessThan(worker.IndexOf("await precacheFallbackAssets(copy);", StringComparison.Ordinal));
+        worker.ShouldContain("[^>]{0,2000}");
+        worker.ShouldContain("AbortSignal.timeout");
+        worker.ShouldContain("const FALLBACK_ASSET_LIMIT = 30;");
+        worker.ShouldContain("if (url.origin !== self.location.origin) continue;");
+        worker.ShouldContain("SKIP.concat([BACKOFFICE, API_PREFIX])");
+        worker.ShouldContain("(storable(resp) ? putBounded(SHELL, new Request(href), resp) : undefined)");
+        worker.ShouldNotContain(".addAll(");
+        lines.Count(l => l.Contains("c.put(")).ShouldBe(4);
+    }
+
+    [Fact]
+    public void The_backoffice_is_never_precached_even_when_skip_paths_no_longer_list_it()
+    {
+        var worker = Generator(o =>
+        {
+            o.ServiceWorker.NavigationFallback = "/offline";
+            o.ServiceWorker.SkipPaths = ["/members/"];
+        }).ServiceWorker();
+
+        worker.ShouldContain("const BACKOFFICE = \"/umbraco/\".toLowerCase();");
+        worker.ShouldContain("const SKIP = [\"/members/\"];");
+    }
+
+    [Fact]
     public void A_fallback_that_will_not_fetch_still_leaves_a_working_service_worker()
     {
         // addAll rejects on a non-2xx, which is right for the cache and wrong for the install:

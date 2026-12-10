@@ -334,6 +334,15 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
             ? "// Mirrors TrackInstalls. With tracking off no install record is written to the meta cache. The\n"
               + "// content sync mark is written either way: it is a time the server chose, not visitor data."
             : "// Mirrors TrackInstalls. With tracking off nothing is written to the meta cache.";
+        // Only a configured or chosen fallback gets its assets precached, so a site on the default
+        // "/" keeps the worker it had before.
+        var precacheAssets = sw.PrecacheFallbackAssets
+            || !string.Equals(sw.NavigationFallback, "/", StringComparison.Ordinal);
+        var readHtml = precacheAssets ? "const copy = resp.clone();\n        " : string.Empty;
+        var putFallback = precacheAssets
+            ? "await caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));\n        await precacheFallbackAssets(copy);"
+            : "return caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));";
+        var assetFns = precacheAssets ? FallbackAssetScript(J(Under("/umbraco/"))) : string.Empty;
 
         var meta = J($"{sw.CachePrefix}-meta");
         var countOn = _options.CurrentValue.TrackInstalls && _options.CurrentValue.TrackOfflineUse ? "true" : "false";
@@ -376,7 +385,7 @@ self.addEventListener("install", (event) => {
         // A redirected response cannot be replayed for a navigation under the source URL. Keep
         // that safety rule, but cache an equivalent response whose body and metadata came from the
         // final target, without the redirect flag.
-        let repaired = resp;
+        {{readHtml}}let repaired = resp;
         if (resp.redirected) {
           const headers = new Headers(resp.headers);
           // Fetch exposes the decoded body, so these wire-level headers would describe bytes that
@@ -389,7 +398,7 @@ self.addEventListener("install", (event) => {
             headers,
           });
         }
-        return caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));
+        {{putFallback}}
       })
       // A fallback that will not fetch today must not leave the site with no service worker.
       .catch(() => {})
@@ -433,7 +442,7 @@ function storable(resp) {
   return cacheable(resp) && !resp.redirected;
 }
 
-self.addEventListener("activate", (event) => {
+{{assetFns}}self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
@@ -789,6 +798,74 @@ async function sync() {
     // Nothing is stored, so the next run starts from the same mark.
   }
 }
+""";
+
+    private static string FallbackAssetScript(string backoffice) => $$"""
+// The fallback page is useless offline if it renders unstyled, so the stylesheets, scripts and images
+// it names are stored with it. Found with a tolerant pattern because a worker has no DOM. Same origin
+// only, capped, and never the backoffice or anything the worker skips. Each goes through storable()
+// and putBounded() like any other write, and a failure is ignored so install never depends on one.
+const FALLBACK_ASSET_LIMIT = 30;
+const FALLBACK_ASSET_HTML = 200000;
+const FALLBACK_ASSET_FETCH_MS = 5000;
+const FALLBACK_ASSET_TOTAL_MS = 8000;
+const BACKOFFICE = {{backoffice}}.toLowerCase();
+
+function tagAttribute(attributes, name) {
+  const m = new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))", "i").exec(attributes);
+  return m ? (m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]) : null;
+}
+
+function fallbackAssetUrls(html) {
+  const base = new URL(NAV_FALLBACK, self.location.origin);
+  const found = [];
+  const text = html.slice(0, FALLBACK_ASSET_HTML);
+  const tags = /<(link|script|img)\b([^>]{0,2000})>/gi;
+  let tag;
+  while (found.length < FALLBACK_ASSET_LIMIT && (tag = tags.exec(text)) !== null) {
+    const name = tag[1].toLowerCase();
+    if (name === "link" && !/(?:^|\s)rel\s*=\s*["']?[^"'>]*\bstylesheet\b/i.test(tag[2])) continue;
+    const raw = tagAttribute(tag[2], name === "link" ? "href" : "src");
+    if (!raw) continue;
+
+    let url;
+    try {
+      url = new URL(raw.replace(/&amp;/g, "&"), base);
+    } catch (e) {
+      continue;
+    }
+    if (url.origin !== self.location.origin) continue;
+
+    const path = normalisePath(url.pathname);
+    const skipped = SKIP.concat([BACKOFFICE, API_PREFIX]).some((p) => path.startsWith(p) || (p.endsWith("/") && path === p.slice(0, -1)));
+    url.hash = "";
+    if (skipped || url.href === base.href || found.includes(url.href)) continue;
+    found.push(url.href);
+  }
+  return found;
+}
+
+// The fallback itself is already stored when this runs, so nothing here can lose it. Reading and
+// parsing sit inside the same bound as the fetches, so install is held for FALLBACK_ASSET_TOTAL_MS
+// at most.
+async function precacheFallbackAssets(copy) {
+  const work = (async () => {
+    const html = await copy.text();
+    await Promise.all(
+      fallbackAssetUrls(html).map((href) =>
+        fetch(href, { signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(FALLBACK_ASSET_FETCH_MS) : undefined })
+          .then((resp) => (storable(resp) ? putBounded(SHELL, new Request(href), resp) : undefined))
+          .catch(() => {}),
+      ),
+    );
+  })().catch(() => {});
+  let timer;
+  const limit = new Promise((resolve) => { timer = setTimeout(resolve, FALLBACK_ASSET_TOTAL_MS); });
+  await Promise.race([work, limit]);
+  clearTimeout(timer);
+}
+
+
 """;
 
     private const string ShellVersionLine = "const SHELL_VERSION = \"\";";
