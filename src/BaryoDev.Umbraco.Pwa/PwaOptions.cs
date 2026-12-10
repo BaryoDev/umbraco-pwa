@@ -440,8 +440,10 @@ public class PwaServiceWorkerOptions
 /// <remarks>
 /// The answer is a list of public page paths and an opaque mark to send back next time. It never
 /// includes protected, unpublished or trashed content, and carries no publish times. The generated
-/// service worker has the periodic sync handler that calls it. Registering that sync from the page
-/// comes next, so nothing triggers it yet.
+/// service worker has the periodic sync handler that calls it, and the client script registers that
+/// sync once the worker is registered, in an installed app whose browser grants periodic background
+/// sync. The browser decides when it fires. With this off the client removes a registration an
+/// earlier configuration left.
 /// </remarks>
 public class PwaContentSyncOptions
 {

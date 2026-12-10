@@ -213,6 +213,8 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
         checks.Add(ScreenshotsCheck(m));
         checks.Add(ShortcutsCheck(m));
         checks.Add(ShareTargetCheck(m));
+        if (o.ServiceWorker.ContentSync.Enabled)
+            checks.Add(ContentSyncCheck(o));
 
         checks.Add(new PwaCheck
         {
@@ -474,6 +476,26 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
             Detail = notes.Count == 0
                 ? "Share target is configured. " + iosNote + "."
                 : string.Join("; ", notes) + ". Fix BaryoDev:Pwa:Manifest:ShareTarget. " + iosNote + ".",
+        };
+    }
+
+    /// <summary>Advisory, shown only with content sync on: what it needs, and whether the scripts that carry it are served.</summary>
+    private static PwaCheck ContentSyncCheck(PwaOptions o)
+    {
+        const string needs = "Content sync needs an installed app in a Chromium browser that grants periodic "
+            + "background sync. Other browsers ignore it";
+
+        var served = o.ServeAssets;
+        return new PwaCheck
+        {
+            Name = "Content sync",
+            Passed = served,
+            Advisory = true,
+            Detail = served
+                ? needs + "."
+                : needs + ". ServeAssets is off, so this package serves neither the service worker nor the "
+                    + "client script and nothing registers the sync. Serve both or turn off "
+                    + "BaryoDev:Pwa:ServiceWorker:ContentSync:Enabled.",
         };
     }
 
