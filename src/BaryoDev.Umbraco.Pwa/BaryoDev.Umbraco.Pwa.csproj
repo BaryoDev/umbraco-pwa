@@ -107,6 +107,14 @@
     <PackageReference Include="Microsoft.OpenApi" Version="2.7.5" />
   </ItemGroup>
 
+  <!-- Used directly, to make the install icons from one source image (#8). Every Umbraco site
+       already has it through Umbraco.Cms.Imaging.ImageSharp, but this package only references
+       Api.Management, so it has to name it. 3.2.0 is the first release with no open advisory,
+       and the one Umbraco 17.8.0 moved to. -->
+  <ItemGroup>
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.2.0" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="../../icon.png" Pack="true" PackagePath="/" />
