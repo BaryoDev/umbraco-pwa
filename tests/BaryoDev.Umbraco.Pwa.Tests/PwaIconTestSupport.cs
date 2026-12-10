@@ -22,8 +22,15 @@ internal sealed class TestIconSources : IPwaIconSourceResolver
         return key;
     }
 
+    private static long _stamp;
+
+    // Every replacement is a later save of the item, as it is for a real media item.
     public void Replace(Guid key, byte[] file, string name = "Test logo") =>
-        _items[key] = new PwaIconSource(name, null, () => new MemoryStream(file, writable: false));
+        _items[key] = new PwaIconSource(
+            name,
+            null,
+            () => new MemoryStream(file, writable: false),
+            new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(Interlocked.Increment(ref _stamp)));
 
     public void Remove(Guid key) => _items.TryRemove(key, out _);
 

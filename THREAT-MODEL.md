@@ -162,7 +162,11 @@ and BMP are accepted, by what the decoder recognises and not by file name. A GIF
 frame only. SVG is refused, so no script-capable file is ever copied. Nothing from a request reaches
 a file name: names are fixed stems plus a hash. Output is re-encoded PNG, so no bytes of the source
 are served. Files are written under a temporary name and moved, and only this package's own pattern
-of names is ever deleted. Generation never throws into the caller and is serialised, one at a time.
+of names is ever deleted. Files of other hashes go only once they are 10 minutes old, so a late job
+cannot remove the current ones. The files are removed when the choice is cleared, the settings are
+reset, or the media item is trashed or deleted, so a removed image is not left at a public URL;
+restoring the item makes them again. Generation never throws into the caller and is serialised, one
+at a time.
 
 Thin spot: ImageSharp is a third-party decoder, so a flaw in it would be reachable by any Settings
 section user who can upload media. The limits above are the bound, and the package pins a version

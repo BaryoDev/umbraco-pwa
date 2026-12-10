@@ -23,11 +23,40 @@ public class UmbracoSiteFixture : WebApplicationFactory<Program>, IAsyncLifetime
     private readonly string _dataDirectory =
         Path.Combine(Path.GetTempPath(), $"pwa-tests-{Guid.NewGuid():N}");
 
+    // A copy of the test site's wwwroot, so a test that writes files writes them here and never
+    // into the source tree that other test projects and the demo read.
+    private readonly string _webRoot =
+        Path.Combine(Path.GetTempPath(), $"pwa-webroot-{Guid.NewGuid():N}");
+
     public HttpClient Client { get; private set; } = default!;
+
+    public string WebRoot => _webRoot;
+
+    private void CopyWebRoot()
+    {
+        Directory.CreateDirectory(_webRoot);
+
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var source = Path.Combine(dir.FullName, "TestSite", "wwwroot");
+            if (!Directory.Exists(source)) continue;
+
+            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+            {
+                var target = Path.Combine(_webRoot, Path.GetRelativePath(source, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(file, target, overwrite: true);
+            }
+
+            return;
+        }
+    }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         Directory.CreateDirectory(_dataDirectory);
+        CopyWebRoot();
+        builder.UseWebRoot(_webRoot);
 
         // Each run gets its own database file, so tests never inherit rows from the last run and
         // the install-count assertions can be exact rather than "greater than".
@@ -79,6 +108,15 @@ public class UmbracoSiteFixture : WebApplicationFactory<Program>, IAsyncLifetime
         catch
         {
             // A locked SQLite file on a slow CI agent should not fail an otherwise green run.
+        }
+
+        try
+        {
+            Directory.Delete(_webRoot, recursive: true);
+        }
+        catch
+        {
+            // Only a temporary copy.
         }
     }
 

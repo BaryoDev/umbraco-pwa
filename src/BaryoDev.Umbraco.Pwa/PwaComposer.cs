@@ -85,6 +85,7 @@ public class PwaComposer : IComposer
         builder.AddNotificationHandler<PublicAccessEntrySavedNotification, PwaOfflinePageHandler>();
         builder.AddNotificationHandler<PublicAccessEntryDeletedNotification, PwaOfflinePageHandler>();
         builder.AddNotificationHandler<MediaSavedNotification, PwaIconsHandler>();
+        builder.AddNotificationHandler<MediaMovedNotification, PwaIconsHandler>();
         builder.AddNotificationHandler<MediaMovedToRecycleBinNotification, PwaIconsHandler>();
         builder.AddNotificationHandler<MediaDeletedNotification, PwaIconsHandler>();
     }

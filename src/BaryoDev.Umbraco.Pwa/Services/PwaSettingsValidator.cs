@@ -32,22 +32,24 @@ internal sealed class PwaSettingsValidator
     private readonly IPwaIconGenerator? _icons;
 
     /// <summary>
-    /// The icons are generated here, so a source that cannot be used is refused before anything is
-    /// stored. Null when no key is given or the files were made.
+    /// The source is checked against the limits here without writing any file, so one that cannot be
+    /// used is refused before anything is stored. Null when no key is given or the source is usable.
     /// </summary>
     public PwaSettingsError? IconsError(Guid? key, string? backgroundColour)
     {
         if (key is not { } mediaKey) return null;
 
-        var result = _icons?.Generate(mediaKey, backgroundColour);
+        var result = _icons?.Validate(mediaKey);
         if (result is { Ok: true }) return null;
 
-        return new PwaSettingsError
-        {
-            Field = "icons",
-            Message = result?.Problem ?? "The icons cannot be generated on this site.",
-        };
+        return IconsProblem(result?.Problem);
     }
+
+    public static PwaSettingsError IconsProblem(string? problem) => new()
+    {
+        Field = "icons",
+        Message = problem ?? "The icons cannot be generated on this site.",
+    };
 
     /// <summary>
     /// The offline page is shown to everyone, so the node must exist, be published, be open to the

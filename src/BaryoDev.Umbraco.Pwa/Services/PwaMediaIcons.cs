@@ -46,12 +46,13 @@ internal sealed class PwaMediaIconSource : IPwaIconSourceResolver
             if (path is null) return Unusable(entity.Name, "That media item has no image file.");
 
             var files = services.GetRequiredService<MediaFileManager>().FileSystem;
-            // Umbraco's own mapping from a stored URL to a path first, then the usual layouts.
-            var relative = Candidates(path).Prepend(files.GetRelativePath(path.Split('?', '#')[0]))
-                .FirstOrDefault(p => !string.IsNullOrEmpty(p) && !p.Contains("..", StringComparison.Ordinal) && files.FileExists(p));
-            if (relative is null) return Unusable(entity.Name, "The file of that media item could not be found.");
+            var relative = files.GetRelativePath(path.Split('?', '#')[0]);
+            if (string.IsNullOrEmpty(relative) || HasParentSegment(relative) || !files.FileExists(relative))
+            {
+                return Unusable(entity.Name, "The file of that media item could not be found.");
+            }
 
-            return new PwaIconSource(entity.Name, null, () => files.OpenFile(relative));
+            return new PwaIconSource(entity.Name, null, () => files.OpenFile(relative), entity.UpdateDate);
         }
         catch (Exception ex)
         {
@@ -85,23 +86,9 @@ internal sealed class PwaMediaIconSource : IPwaIconSourceResolver
         }
     }
 
-    // The stored path is a URL such as /media/abc123/logo.png. The file system wants the part under
-    // the media root, which is the last two segments with Umbraco's path schemes.
-    internal static IEnumerable<string> Candidates(string path)
-    {
-        var clean = path.Split('?', '#')[0].Replace('\\', '/');
-        if (clean.Contains("..", StringComparison.Ordinal)) yield break;
-
-        var segments = clean.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length == 0) yield break;
-
-        if (clean.StartsWith("/media/", StringComparison.OrdinalIgnoreCase))
-        {
-            yield return string.Join('/', segments.Skip(1));
-        }
-
-        if (segments.Length >= 2) yield return string.Join('/', segments.TakeLast(2));
-    }
+    // A name that merely contains two dots is fine. Only a segment of exactly two dots climbs out.
+    internal static bool HasParentSegment(string path) =>
+        path.Split('/', '\\').Any(segment => segment == "..");
 }
 
 /// <summary>
@@ -115,16 +102,19 @@ internal sealed class PwaIconsWatch
     private readonly PwaOptionsRebuilder _rebuilder;
     private readonly DistributedCache _distributedCache;
     private readonly ILogger<PwaIconsWatch> _logger;
+    private readonly IPwaIconGenerator? _icons;
     private Watched? _watched;
 
     public PwaIconsWatch(
         PwaOptionsRebuilder rebuilder,
         DistributedCache distributedCache,
-        ILogger<PwaIconsWatch> logger)
+        ILogger<PwaIconsWatch> logger,
+        IPwaIconGenerator? icons = null)
     {
         _rebuilder = rebuilder;
         _distributedCache = distributedCache;
         _logger = logger;
+        _icons = icons;
     }
 
     public void Watch(Guid? key) => Volatile.Write(ref _watched, key is { } k ? new Watched(k) : null);
@@ -132,12 +122,16 @@ internal sealed class PwaIconsWatch
     public bool Concerns(IEnumerable<IEntity> entities) =>
         Volatile.Read(ref _watched) is { } watched && entities.Any(e => e.Key == watched.Key);
 
-    // Runs on an editor's saving thread, so nothing may throw out of it.
-    public void Changed(IEnumerable<IEntity> entities)
+    // Runs on an editor's saving thread, so nothing may throw out of it. The generated files go
+    // when the item is trashed or deleted, and come back on a restore through the rebuild.
+    public void Changed(IEnumerable<IEntity> entities, bool removeFiles = false)
     {
         try
         {
             if (!Concerns(entities)) return;
+
+            _icons?.Forget();
+            if (removeFiles) _icons?.RemoveAll();
 
             _rebuilder.RebuildNowAndAgain();
             _distributedCache.RefreshAll(PwaSettingsCacheRefresher.UniqueId);
@@ -155,13 +149,18 @@ internal sealed class PwaIconsWatch
 /// </summary>
 internal sealed class PwaIconsHandler(PwaIconsWatch watch) :
     INotificationHandler<MediaSavedNotification>,
+    INotificationHandler<MediaMovedNotification>,
     INotificationHandler<MediaMovedToRecycleBinNotification>,
     INotificationHandler<MediaDeletedNotification>
 {
     public void Handle(MediaSavedNotification notification) => watch.Changed(notification.SavedEntities);
 
-    public void Handle(MediaMovedToRecycleBinNotification notification) =>
+    public void Handle(MediaMovedNotification notification) =>
         watch.Changed(notification.MoveInfoCollection.Select(m => m.Entity));
 
-    public void Handle(MediaDeletedNotification notification) => watch.Changed(notification.DeletedEntities);
+    public void Handle(MediaMovedToRecycleBinNotification notification) =>
+        watch.Changed(notification.MoveInfoCollection.Select(m => m.Entity), removeFiles: true);
+
+    public void Handle(MediaDeletedNotification notification) =>
+        watch.Changed(notification.DeletedEntities, removeFiles: true);
 }

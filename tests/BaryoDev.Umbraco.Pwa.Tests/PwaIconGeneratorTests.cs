@@ -237,12 +237,18 @@ public sealed class PwaIconGeneratorTests : IDisposable
         two.Files.Select(f => f.Src).Intersect(one.Files.Select(f => f.Src)).ShouldBeEmpty();
     }
 
+    private void Age(PwaIconResult result, TimeSpan age)
+    {
+        foreach (var file in result.Files) File.SetLastWriteTimeUtc(PathOf(file), DateTime.UtcNow - age);
+    }
+
     [Fact]
-    public void Files_of_earlier_hashes_are_deleted_and_unrelated_files_are_kept()
+    public void Files_of_an_earlier_hash_older_than_10_minutes_are_deleted_and_unrelated_files_are_kept()
     {
         var key = _sources.Add(TestImages.Png(600, 600, TestImages.Red));
         var first = _generator.Generate(key, "#336699");
         File.WriteAllText(Path.Combine(Folder, "keep.txt"), "mine");
+        Age(first, TimeSpan.FromMinutes(11));
 
         _sources.Replace(key, TestImages.Png(600, 600, TestImages.Blue));
         var second = _generator.Generate(key, "#336699");
@@ -252,6 +258,203 @@ public sealed class PwaIconGeneratorTests : IDisposable
         File.Exists(Path.Combine(Folder, "keep.txt")).ShouldBeTrue();
         Directory.GetFiles(Folder, "*.png").Length.ShouldBe(4);
         Directory.GetFiles(Folder, "*.tmp").ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Files_of_an_earlier_hash_younger_than_10_minutes_are_kept()
+    {
+        var key = _sources.Add(TestImages.Png(600, 600, TestImages.Red));
+        var first = _generator.Generate(key, "#336699");
+        Age(first, TimeSpan.FromMinutes(9));
+
+        _sources.Replace(key, TestImages.Png(600, 600, TestImages.Blue));
+        var second = _generator.Generate(key, "#336699");
+
+        first.Files.ShouldAllBe(f => File.Exists(PathOf(f)));
+        second.Files.ShouldAllBe(f => File.Exists(PathOf(f)));
+    }
+
+    [Fact]
+    public void A_late_job_for_an_older_choice_does_not_delete_the_current_files()
+    {
+        var old = _sources.Add(TestImages.Png(600, 600, TestImages.Red));
+        var current = _sources.Add(TestImages.Png(600, 600, TestImages.Blue));
+
+        var first = _generator.Generate(old, "#336699");
+        var second = _generator.Generate(current, "#336699");
+        Age(first, TimeSpan.FromMinutes(30));
+        _generator.Generate(old, "#336699");
+
+        second.Files.ShouldAllBe(f => File.Exists(PathOf(f)));
+    }
+
+    [Fact]
+    public void RemoveAll_deletes_the_generated_files_and_leaves_a_foreign_file_alone()
+    {
+        var key = _sources.Add(TestImages.Png(600, 600, TestImages.Red));
+        var made = _generator.Generate(key, "#336699");
+        File.WriteAllText(Path.Combine(Folder, "keep.txt"), "mine");
+        File.WriteAllText(Path.Combine(Folder, "icon-192.png"), "not a hashed name");
+
+        _generator.RemoveAll();
+
+        made.Files.ShouldAllBe(f => !File.Exists(PathOf(f)));
+        File.Exists(Path.Combine(Folder, "keep.txt")).ShouldBeTrue();
+        File.Exists(Path.Combine(Folder, "icon-192.png")).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Temp_files_of_this_package_older_than_an_hour_are_swept_when_a_generation_starts()
+    {
+        Directory.CreateDirectory(Folder);
+        var stale = Path.Combine(Folder, "icon-192.0123456789.png." + new string('a', 32) + ".tmp");
+        var young = Path.Combine(Folder, "icon-512.0123456789.png." + new string('b', 32) + ".tmp");
+        var foreign = Path.Combine(Folder, "other.tmp");
+        foreach (var path in new[] { stale, young, foreign }) File.WriteAllText(path, "x");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-2));
+        File.SetLastWriteTimeUtc(foreign, DateTime.UtcNow.AddHours(-2));
+
+        Make(TestImages.Png(600, 600, TestImages.Red)).Ok.ShouldBeTrue();
+
+        File.Exists(stale).ShouldBeFalse();
+        File.Exists(young).ShouldBeTrue();
+        File.Exists(foreign).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void A_GIF_is_decoded_from_its_first_frame_only()
+    {
+        using var gif = new Image<Rgba32>(600, 600, TestImages.Red);
+        using (var second = new Image<Rgba32>(600, 600, TestImages.Blue))
+        {
+            gif.Frames.AddFrame(second.Frames.RootFrame);
+        }
+
+        using var stream = new MemoryStream();
+        gif.SaveAsGif(stream);
+
+        var result = Make(stream.ToArray());
+
+        result.Ok.ShouldBeTrue(result.Problem);
+        using var any = Load(Purpose(result, "any", "512x512"));
+        TestImages.ShouldBeNear(any[256, 256], TestImages.Red);
+    }
+
+    [Fact]
+    public void A_format_outside_the_whitelist_is_refused_even_though_it_decodes()
+    {
+        using var image = new Image<Rgba32>(600, 600, TestImages.Red);
+        using var stream = new MemoryStream();
+        image.SaveAsTiff(stream);
+
+        var result = Make(stream.ToArray());
+
+        result.Ok.ShouldBeFalse();
+        result.Problem.ShouldContain("not a PNG, JPEG, WebP, GIF or BMP");
+        NothingWasWritten();
+    }
+
+    [Fact]
+    public void Validate_checks_the_source_and_writes_nothing()
+    {
+        var good = _sources.Add(TestImages.Png(600, 600, TestImages.Red));
+        var small = _sources.Add(TestImages.Png(100, 100, TestImages.Red));
+
+        _generator.Validate(good).Ok.ShouldBeTrue();
+        _generator.Validate(small).Problem.ShouldContain("at least 512 by 512");
+        _generator.Validate(Guid.NewGuid()).Problem.ShouldContain("no longer exists");
+        NothingWasWritten();
+    }
+
+    [Fact]
+    public void Find_reuses_its_answer_without_opening_the_source_until_it_is_told_to_forget()
+    {
+        var counting = new CountingSources(TestImages.Png(600, 600, TestImages.Red));
+        var generator = new PwaIconGenerator(counting, new StubWebHost(_root), NullLogger<PwaIconGenerator>.Instance);
+
+        generator.Find(counting.Key, "#336699").Missing.ShouldBeTrue();
+        generator.Find(counting.Key, "#336699").Missing.ShouldBeTrue();
+        counting.Resolves.ShouldBe(1);
+        counting.Opens.ShouldBe(1);
+
+        generator.Forget();
+        generator.Find(counting.Key, "#336699");
+        counting.Resolves.ShouldBe(2);
+        counting.Opens.ShouldBe(1);
+
+        counting.Updated = counting.Updated.AddMinutes(1);
+        generator.Forget();
+        generator.Find(counting.Key, "#336699");
+        counting.Opens.ShouldBe(2);
+
+        generator.Find(counting.Key, "#996633");
+        counting.Opens.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task Two_rapid_background_requests_for_the_same_choice_generate_once()
+    {
+        var counting = new CountingSources(TestImages.Png(600, 600, TestImages.Red)) { Hold = new ManualResetEventSlim() };
+        var generator = new PwaIconGenerator(counting, new StubWebHost(_root), NullLogger<PwaIconGenerator>.Instance);
+        var done = new TaskCompletionSource();
+
+        generator.RegenerateInBackground(counting.Key, "#336699", () => done.TrySetResult());
+        counting.Entered.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+        generator.RegenerateInBackground(counting.Key, "#336699", () => done.TrySetResult());
+        counting.Hold.Set();
+
+        (await Task.WhenAny(done.Task, Task.Delay(TimeSpan.FromSeconds(20)))).ShouldBe(done.Task);
+        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        counting.Resolves.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_web_root_that_cannot_be_written_is_retried_at_most_once_per_5_minutes()
+    {
+        File.WriteAllText(Path.Combine(_root, "baryodev-pwa"), "a file where the folder should be");
+        var counting = new CountingSources(TestImages.Png(600, 600, TestImages.Red));
+        var now = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var generator = new PwaIconGenerator(counting, new StubWebHost(_root), NullLogger<PwaIconGenerator>.Instance)
+        {
+            UtcNow = () => now,
+        };
+
+        generator.Generate(counting.Key, "#336699").Problem.ShouldContain("could not be written");
+        var after = counting.Resolves;
+
+        generator.RegenerateInBackground(counting.Key, "#336699", () => { });
+        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        counting.Resolves.ShouldBe(after);
+
+        now = now.AddMinutes(6);
+        generator.RegenerateInBackground(counting.Key, "#336699", () => { });
+        for (var i = 0; i < 100 && counting.Resolves == after; i++) await Task.Delay(100);
+        counting.Resolves.ShouldBeGreaterThan(after);
+    }
+
+    private sealed class CountingSources(byte[] file) : IPwaIconSourceResolver
+    {
+        private int _resolves;
+        private int _opens;
+
+        public Guid Key { get; } = Guid.NewGuid();
+        public DateTime Updated { get; set; } = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        public ManualResetEventSlim? Hold { get; init; }
+        public ManualResetEventSlim Entered { get; } = new();
+        public int Resolves => Volatile.Read(ref _resolves);
+        public int Opens => Volatile.Read(ref _opens);
+
+        public PwaIconSource Resolve(Guid mediaKey)
+        {
+            Interlocked.Increment(ref _resolves);
+            Entered.Set();
+            Hold?.Wait(TimeSpan.FromSeconds(20));
+            return new PwaIconSource("Counted", null, () =>
+            {
+                Interlocked.Increment(ref _opens);
+                return new MemoryStream(file, writable: false);
+            }, Updated);
+        }
     }
 
     [Fact]

@@ -7,15 +7,19 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
+using Umbraco.Cms.Core.Cache;
+using Umbraco.Cms.Core.Models.Entities;
 
 namespace BaryoDev.Umbraco.Pwa.Tests;
 
 /// <summary>
 /// The icons from one image through the settings API and the served manifest, in the real host. The
 /// source images come from <see cref="TestIconSources"/>, since a real media item with a file cannot
-/// be created the same way on Umbraco 16, 17 and 18. The files are written under the real web root
-/// and removed again afterwards.
+/// be created the same way on Umbraco 16, 17 and 18. The files are written under the fixture's
+/// temporary copy of the web root, never the test site's source folder.
 /// </summary>
 [Collection(UmbracoCollection.Name)]
 public class PwaIconsApiTests : IDisposable
@@ -39,10 +43,33 @@ public class PwaIconsApiTests : IDisposable
         RemoveFiles();
     }
 
+    private string WebRoot => _site.Resolve<IWebHostEnvironment>().WebRootPath;
+
+    private string IconFolder => Path.Combine(WebRoot, "baryodev-pwa", "icons");
+
     private void RemoveFiles()
     {
-        var folder = Path.Combine(_site.Resolve<IWebHostEnvironment>().WebRootPath, "baryodev-pwa");
-        if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        ((PwaIconGenerator)_site.Resolve<IPwaIconGenerator>()).ClearWriteFailure();
+
+        var path = Path.Combine(WebRoot, "baryodev-pwa");
+        if (File.Exists(path)) File.Delete(path);
+        if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+    }
+
+    private string[] GeneratedFiles() =>
+        Directory.Exists(IconFolder) ? Directory.GetFiles(IconFolder, "*.png") : [];
+
+    private string PutForeignFile()
+    {
+        var foreign = Path.Combine(IconFolder, "keep.txt");
+        File.WriteAllText(foreign, "mine");
+        return foreign;
+    }
+
+    [Fact]
+    public void The_tests_write_to_a_temporary_web_root_and_not_the_test_site_source()
+    {
+        Path.GetFullPath(WebRoot).ShouldStartWith(Path.GetFullPath(Path.GetTempPath()));
     }
 
     private Guid Source(byte[]? file = null)
@@ -164,15 +191,87 @@ public class PwaIconsApiTests : IDisposable
     }
 
     [Fact]
-    public async Task Deleting_the_settings_clears_the_icons()
+    public async Task Deleting_the_settings_clears_the_icons_and_removes_the_files()
     {
         Body<PwaSettingsSaveResult>(await Put(Source()), 200);
+        GeneratedFiles().Length.ShouldBe(4);
+        var foreign = PutForeignFile();
 
         Body<PwaSettingsRevision>(Controller().Delete(), 200);
 
         _store.Read().Icons.ShouldBeNull();
         Get().Icons.MediaKey.ShouldBeNull();
         (await ManifestIconSources()).ShouldBeEmpty();
+        GeneratedFiles().ShouldBeEmpty();
+        File.Exists(foreign).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Clearing_the_icons_removes_the_files_and_leaves_a_foreign_file()
+    {
+        Body<PwaSettingsSaveResult>(await Put(Source()), 200);
+        GeneratedFiles().Length.ShouldBe(4);
+        var foreign = PutForeignFile();
+
+        Body<PwaSettingsSaveResult>(await Put(null), 200);
+
+        GeneratedFiles().ShouldBeEmpty();
+        File.Exists(foreign).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_chosen_item_that_is_trashed_or_deleted_has_its_files_removed()
+    {
+        var key = Source();
+        Body<PwaSettingsSaveResult>(await Put(key), 200);
+        var foreign = PutForeignFile();
+        var watch = IsolatedWatch(new PwaOptionsChangeTokenSource());
+        watch.Watch(key);
+        TestIconSources.Instance.Remove(key);
+
+        watch.Changed([new EntitySlim { Key = key }], removeFiles: true);
+
+        GeneratedFiles().ShouldBeEmpty();
+        File.Exists(foreign).ShouldBeTrue();
+    }
+
+    private PwaIconsWatch IsolatedWatch(PwaOptionsChangeTokenSource source) =>
+        new(
+            new PwaOptionsRebuilder(source, _site.Resolve<IHostApplicationLifetime>(), NullLogger<PwaOptionsRebuilder>.Instance),
+            _site.Resolve<DistributedCache>(),
+            NullLogger<PwaIconsWatch>.Instance,
+            _site.Resolve<IPwaIconGenerator>());
+
+    [Fact]
+    public async Task A_saved_or_restored_chosen_item_keeps_its_files_and_another_item_changes_nothing()
+    {
+        var key = Source();
+        Body<PwaSettingsSaveResult>(await Put(key), 200);
+        var source = new PwaOptionsChangeTokenSource();
+        var watch = IsolatedWatch(source);
+        watch.Watch(key);
+
+        var other = source.GetChangeToken();
+        watch.Changed([new EntitySlim { Key = Guid.NewGuid() }], removeFiles: true);
+        other.HasChanged.ShouldBeFalse();
+        GeneratedFiles().Length.ShouldBe(4);
+
+        var watched = source.GetChangeToken();
+        watch.Changed([new EntitySlim { Key = key }]);
+        watched.HasChanged.ShouldBeTrue();
+        GeneratedFiles().Length.ShouldBe(4);
+    }
+
+    [Fact]
+    public async Task Icons_that_cannot_be_generated_after_the_save_are_a_400_and_the_key_is_cleared_again()
+    {
+        File.WriteAllText(Path.Combine(WebRoot, "baryodev-pwa"), "a file where the folder should be");
+
+        var errors = Body<PwaSettingsErrors>(await Put(Source()), 400);
+
+        errors.Errors.Single().Field.ShouldBe("icons");
+        errors.Errors[0].Message.ShouldContain("could not be written");
+        _store.Read().Icons.ShouldBeNull();
     }
 
     [Fact]
@@ -181,6 +280,10 @@ public class PwaIconsApiTests : IDisposable
         var key = Source();
         Body<PwaSettingsSaveResult>(await Put(key), 200);
         var before = Get().Icons.Files.Select(f => f.Src).ToArray();
+        foreach (var src in before)
+        {
+            File.SetLastWriteTimeUtc(Path.Combine(WebRoot, src.TrimStart('/')), DateTime.UtcNow.AddMinutes(-11));
+        }
 
         TestIconSources.Instance.Replace(key, TestImages.Png(1024, 1024, TestImages.Blue));
         Body<PwaSettingsSaveResult>(await Put(key), 200);

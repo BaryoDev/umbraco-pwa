@@ -281,7 +281,10 @@ generated before the save is accepted. Deleting the settings clears it too.
 - **Where the files go.** Under `wwwroot/baryodev-pwa/icons/`, named `icon-192.<hash>.png` and so
   on. The hash covers the source file, the background colour and the generator version, so a new
   image or colour gets new URLs and browsers never show a stale icon. Files of earlier hashes are
-  deleted after a successful generation. **The site needs a writable web root**: if it has none, or
+  deleted after a successful generation once they are older than 10 minutes. Clearing the icons,
+  resetting the settings, and trashing or deleting the chosen media item remove the generated files,
+  and only files matching the package's own names in that folder. Restoring the item from the
+  recycle bin brings the icons back. **The site needs a writable web root**: if it has none, or
   cannot write to it, the save is refused with a message and nothing is stored.
 - **In the manifest.** The 192 `any`, 512 `any` and 512 `maskable` entries replace
   `Manifest:Icons` while the files exist on the server. If the media item is deleted, trashed or no

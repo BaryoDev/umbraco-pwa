@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats;
@@ -35,7 +36,8 @@ internal sealed record PwaIconResult(
     public bool Ok => Problem is null && !Missing;
 }
 
-internal sealed record PwaIconSource(string? Name, string? Problem, Func<Stream>? Open);
+/// <summary><see cref="Updated"/> is the media item's update date, when the source knows one.</summary>
+internal sealed record PwaIconSource(string? Name, string? Problem, Func<Stream>? Open, DateTime? Updated = null);
 
 internal interface IPwaIconSourceResolver
 {
@@ -48,8 +50,20 @@ internal interface IPwaIconGenerator
     /// <summary>Never throws. Writes nothing unless every file was made.</summary>
     PwaIconResult Generate(Guid mediaKey, string? backgroundColour);
 
-    /// <summary>Never throws. Names the files that would be generated, when all of them are already on disk.</summary>
+    /// <summary>
+    /// Never throws. Names the files that would be generated, when all of them are already on disk.
+    /// Reuses the last answer for the same media item and colour until <see cref="Forget"/>.
+    /// </summary>
     PwaIconResult Find(Guid mediaKey, string? backgroundColour);
+
+    /// <summary>Never throws. Checks the source against the limits and writes nothing.</summary>
+    PwaIconResult Validate(Guid mediaKey);
+
+    /// <summary>Deletes every file this generator made, and nothing else.</summary>
+    void RemoveAll();
+
+    /// <summary>Drops the remembered answer of <see cref="Find"/>, so the next one looks at the media item again.</summary>
+    void Forget();
 
     /// <summary>Generates off the calling thread. <paramref name="onDone"/> runs only after a success.</summary>
     void RegenerateInBackground(Guid mediaKey, string? backgroundColour, Action onDone);
@@ -73,14 +87,24 @@ internal sealed class PwaIconGenerator : IPwaIconGenerator
 
     internal const string Folder = "baryodev-pwa/icons";
 
+    internal static readonly TimeSpan OtherHashAge = TimeSpan.FromMinutes(10);
+    internal static readonly TimeSpan TempAge = TimeSpan.FromHours(1);
+    internal static readonly TimeSpan WriteRetry = TimeSpan.FromMinutes(5);
+
     private static readonly Regex OwnFile = new(
         @"^(icon-192|icon-512|icon-512-maskable|apple-touch-icon)\.[0-9a-f]{10}\.png$",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex OwnTemp = new(
+        @"^(icon-192|icon-512|icon-512-maskable|apple-touch-icon)\.[0-9a-f]{10}\.png\.[0-9a-f]{32}\.tmp$",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex HexColour = new(
         "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$", RegexOptions.CultureInvariant);
 
     private sealed record Spec(string Stem, int Size, int Inner, bool Opaque, string Purpose);
+
+    private sealed record Resolved(Guid Key, DateTime? Updated, string Colour, string Hash, string? Name, bool Stale);
 
     private static readonly Spec[] Specs =
     [
@@ -93,25 +117,44 @@ internal sealed class PwaIconGenerator : IPwaIconGenerator
     private readonly IPwaIconSourceResolver _source;
     private readonly IWebHostEnvironment _environment;
     private readonly ILogger<PwaIconGenerator> _logger;
+    private readonly IHostApplicationLifetime? _lifetime;
     private readonly object _gate = new();
-    private readonly object _runningGate = new();
-    private readonly HashSet<string> _running = [];
+    private readonly object _queueGate = new();
+    private (Guid Key, string Colour, Action OnDone)? _pending;
+    private (Guid Key, string Colour)? _current;
+    private bool _worker;
+    private int _epoch;
+    private DateTime _writeFailedAt = DateTime.MinValue;
+    private Resolved? _resolved;
 
     public PwaIconGenerator(
         IPwaIconSourceResolver source,
         IWebHostEnvironment environment,
-        ILogger<PwaIconGenerator> logger)
+        ILogger<PwaIconGenerator> logger,
+        IHostApplicationLifetime? lifetime = null)
     {
         _source = source;
         _environment = environment;
         _logger = logger;
+        _lifetime = lifetime;
     }
 
-    public PwaIconResult Generate(Guid mediaKey, string? backgroundColour)
+    internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
+
+    internal void ClearWriteFailure() => _writeFailedAt = DateTime.MinValue;
+
+    public PwaIconResult Generate(Guid mediaKey, string? backgroundColour) =>
+        Generate(mediaKey, backgroundColour, CancellationToken.None, null);
+
+    private PwaIconResult Generate(Guid mediaKey, string? backgroundColour, CancellationToken cancel, int? epoch)
     {
         try
         {
-            lock (_gate) return GenerateCore(mediaKey, backgroundColour);
+            lock (_gate) return GenerateCore(mediaKey, backgroundColour, cancel, epoch);
+        }
+        catch (OperationCanceledException)
+        {
+            return Fail(null, "The icons were not generated because the site is stopping.");
         }
         catch (Exception ex)
         {
@@ -120,23 +163,63 @@ internal sealed class PwaIconGenerator : IPwaIconGenerator
         }
     }
 
+    public PwaIconResult Validate(Guid mediaKey)
+    {
+        try
+        {
+            var (source, problem) = Usable(mediaKey);
+            if (problem is not null) return Fail(source.Name, problem);
+
+            var (bytes, readProblem) = Read(source);
+            if (bytes is null) return Fail(source.Name, readProblem!);
+
+            return Inspect(bytes) is { } refused
+                ? Fail(source.Name, refused)
+                : new PwaIconResult(source.Name, [], null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The PWA icon source could not be checked.");
+            return Fail(null, "The icons could not be checked just now.");
+        }
+    }
+
+    public void Forget()
+    {
+        var old = Volatile.Read(ref _resolved);
+        if (old is not null) Volatile.Write(ref _resolved, old with { Stale = true });
+    }
+
     public PwaIconResult Find(Guid mediaKey, string? backgroundColour)
     {
         try
         {
-            var (name, bytes, problem) = Load(mediaKey);
-            if (bytes is null) return Fail(name, problem!);
-
-            var root = WebRoot();
-            if (root is null) return Fail(name, NoWebRoot);
-
             ParseColour(backgroundColour, out var normalised);
-            var hash = Hash(bytes, normalised);
-            var files = Files(hash);
 
-            return files.All(f => File.Exists(PathOf(root, f.Src)))
-                ? new PwaIconResult(name, files, null)
-                : new PwaIconResult(name, [], null, Missing: true);
+            var cached = Volatile.Read(ref _resolved);
+            if (cached is { Stale: false } && cached.Key == mediaKey && cached.Colour == normalised)
+            {
+                return OnDisk(cached);
+            }
+
+            var (source, problem) = Usable(mediaKey);
+            if (problem is not null) return Fail(source.Name, problem);
+
+            // Same item, same colour and the item has not been saved since: the hash still holds.
+            if (cached is not null && cached.Key == mediaKey && cached.Colour == normalised
+                && source.Updated is not null && cached.Updated == source.Updated)
+            {
+                var kept = cached with { Name = source.Name, Stale = false };
+                Volatile.Write(ref _resolved, kept);
+                return OnDisk(kept);
+            }
+
+            var (bytes, readProblem) = Read(source);
+            if (bytes is null) return Fail(source.Name, readProblem!);
+
+            var fresh = new Resolved(mediaKey, source.Updated, normalised, Hash(bytes, normalised), source.Name, false);
+            Volatile.Write(ref _resolved, fresh);
+            return OnDisk(fresh);
         }
         catch (Exception ex)
         {
@@ -145,43 +228,128 @@ internal sealed class PwaIconGenerator : IPwaIconGenerator
         }
     }
 
+    private PwaIconResult OnDisk(Resolved resolved)
+    {
+        var root = WebRoot();
+        if (root is null) return Fail(resolved.Name, NoWebRoot);
+
+        var files = Files(resolved.Hash);
+        return files.All(f => File.Exists(PathOf(root, f.Src)))
+            ? new PwaIconResult(resolved.Name, files, null)
+            : new PwaIconResult(resolved.Name, [], null, Missing: true);
+    }
+
+    public void RemoveAll()
+    {
+        try
+        {
+            // A job already queued or running for the choice that was just cleared must not write.
+            lock (_queueGate)
+            {
+                _pending = null;
+                _epoch++;
+            }
+
+            lock (_gate)
+            {
+                var root = WebRoot();
+                var folder = root is null ? null : Path.Combine(root, "baryodev-pwa", "icons");
+                if (folder is null || !Directory.Exists(folder)) return;
+
+                foreach (var file in Directory.EnumerateFiles(folder))
+                {
+                    if (OwnFile.IsMatch(Path.GetFileName(file))) TryDelete(file);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The PWA icon files could not be removed.");
+        }
+    }
+
+    // Latest wins: one request waits behind the running one and a newer request replaces it. A
+    // request equal to the running or waiting one is dropped, and a web root that could not be
+    // written to is left alone for a while instead of being retried on every rebuild.
     public void RegenerateInBackground(Guid mediaKey, string? backgroundColour, Action onDone)
     {
         ParseColour(backgroundColour, out var normalised);
-        var id = $"{mediaKey:N}|{normalised}";
 
-        lock (_runningGate)
+        lock (_queueGate)
         {
-            if (!_running.Add(id)) return;
+            if (UtcNow() - _writeFailedAt < WriteRetry) return;
+            if (_current == (mediaKey, normalised)) return;
+            if (_pending is { } waiting && (waiting.Key, waiting.Colour) == (mediaKey, normalised)) return;
+
+            _pending = (mediaKey, normalised, onDone);
+            if (_worker) return;
+            _worker = true;
         }
 
+        var stop = _lifetime?.ApplicationStopping ?? CancellationToken.None;
+
         // Unsafe so no ambient Umbraco scope or request context follows the work onto a pool thread.
-        ThreadPool.UnsafeQueueUserWorkItem(_ =>
+        ThreadPool.UnsafeQueueUserWorkItem(_ => Drain(stop), null);
+    }
+
+    private void Drain(CancellationToken stop)
+    {
+        while (true)
         {
+            (Guid Key, string Colour, Action OnDone) next;
+            int epoch;
+            lock (_queueGate)
+            {
+                if (_pending is not { } waiting || stop.IsCancellationRequested)
+                {
+                    _pending = null;
+                    _current = null;
+                    _worker = false;
+                    return;
+                }
+
+                next = waiting;
+                _pending = null;
+                _current = (next.Key, next.Colour);
+                epoch = _epoch;
+            }
+
             try
             {
-                if (Generate(mediaKey, normalised).Ok) onDone();
+                if (Generate(next.Key, next.Colour, stop, epoch).Ok) next.OnDone();
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "The PWA icons could not be regenerated.");
             }
-            finally
-            {
-                lock (_runningGate) _running.Remove(id);
-            }
-        }, null);
+        }
     }
 
     private const string NoWebRoot =
         "This site has no web root folder to write the icons to. The site needs a writable wwwroot folder.";
 
-    private PwaIconResult GenerateCore(Guid mediaKey, string? backgroundColour)
+    private PwaIconResult GenerateCore(Guid mediaKey, string? backgroundColour, CancellationToken cancel, int? epoch)
     {
-        var root = WebRoot();
-        if (root is null) return Fail(null, NoWebRoot);
+        bool Cleared() => epoch is { } e && e != Volatile.Read(ref _epoch);
+        const string ClearedProblem = "The icons were cleared while they were being made.";
 
-        var (name, bytes, problem) = Load(mediaKey);
+        var root = WebRoot();
+        if (root is null)
+        {
+            _writeFailedAt = UtcNow();
+            return Fail(null, NoWebRoot);
+        }
+
+        if (Cleared()) return Fail(null, ClearedProblem);
+
+        var folder = Path.Combine(root, "baryodev-pwa", "icons");
+        SweepTemps(folder);
+
+        var (source, usable) = Usable(mediaKey);
+        var name = source.Name;
+        if (usable is not null) return Fail(name, usable);
+
+        var (bytes, problem) = Read(source);
         if (bytes is null) return Fail(name, problem!);
 
         if (Inspect(bytes) is { } refused) return Fail(name, refused);
@@ -198,17 +366,19 @@ internal sealed class PwaIconGenerator : IPwaIconGenerator
 
             foreach (var spec in Specs)
             {
+                cancel.ThrowIfCancellationRequested();
                 var data = Render(image, spec, background);
                 rendered.Add((new PwaIconFile(SrcOf(spec, hash), SizesOf(spec), "image/png", spec.Purpose), data));
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogInformation(ex, "The PWA icon source could not be decoded.");
             return Fail(name, "That file could not be read as an image. It may be damaged. Export it again as a PNG.");
         }
 
-        var folder = Path.Combine(root, "baryodev-pwa", "icons");
+        if (Cleared()) return Fail(name, ClearedProblem);
+
         try
         {
             Directory.CreateDirectory(folder);
@@ -217,12 +387,15 @@ internal sealed class PwaIconGenerator : IPwaIconGenerator
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "The PWA icons could not be written under the web root.");
+            _writeFailedAt = UtcNow();
             return Fail(name,
                 "The icons could not be written. The site needs write access to its wwwroot folder, "
                 + "under baryodev-pwa/icons.");
         }
 
+        _writeFailedAt = DateTime.MinValue;
         RemoveOtherHashes(folder, hash);
+        Volatile.Write(ref _resolved, new Resolved(mediaKey, source.Updated, normalised, hash, name, false));
         return new PwaIconResult(name, rendered.Select(r => r.File).ToList(), null);
     }
 
@@ -234,17 +407,19 @@ internal sealed class PwaIconGenerator : IPwaIconGenerator
         return string.IsNullOrWhiteSpace(root) || !Directory.Exists(root) ? null : root;
     }
 
-    private (string? Name, byte[]? Bytes, string? Problem) Load(Guid mediaKey)
+    private (PwaIconSource Source, string? Problem) Usable(Guid mediaKey)
     {
         var source = _source.Resolve(mediaKey);
-        if (source.Open is null || source.Problem is not null)
-        {
-            return (source.Name, null, source.Problem ?? "That media item has no file.");
-        }
+        return source.Open is null || source.Problem is not null
+            ? (source, source.Problem ?? "That media item has no file.")
+            : (source, null);
+    }
 
+    private (byte[]? Bytes, string? Problem) Read(PwaIconSource source)
+    {
         try
         {
-            using var stream = source.Open();
+            using var stream = source.Open!();
             using var buffer = new MemoryStream();
             var chunk = new byte[81920];
             int read;
@@ -253,16 +428,16 @@ internal sealed class PwaIconGenerator : IPwaIconGenerator
                 buffer.Write(chunk, 0, read);
                 if (buffer.Length > MaxFileBytes)
                 {
-                    return (source.Name, null, "That image file is larger than 10 MB. Choose a smaller one.");
+                    return (null, "That image file is larger than 10 MB. Choose a smaller one.");
                 }
             }
 
-            return (source.Name, buffer.ToArray(), null);
+            return (buffer.ToArray(), null);
         }
         catch (Exception ex)
         {
             _logger.LogInformation(ex, "The PWA icon source file could not be read.");
-            return (source.Name, null, "The file of that media item could not be read.");
+            return (null, "The file of that media item could not be read.");
         }
     }
 
@@ -382,21 +557,41 @@ internal sealed class PwaIconGenerator : IPwaIconGenerator
         }
     }
 
+    // Another hash can still be in use: a late job, or a second server on the same web root, may be
+    // about to name it. Only files that have not been written for a while are old enough to go.
     private void RemoveOtherHashes(string folder, string hash)
     {
+        var cutoff = DateTime.UtcNow - OtherHashAge;
         foreach (var file in Directory.EnumerateFiles(folder))
         {
             var name = Path.GetFileName(file);
             if (!OwnFile.IsMatch(name) || name.Contains($".{hash}.", StringComparison.Ordinal)) continue;
+            if (File.GetLastWriteTimeUtc(file) >= cutoff) continue;
 
-            try
-            {
-                File.Delete(file);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogDebug(ex, "An old PWA icon file could not be deleted.");
-            }
+            TryDelete(file);
+        }
+    }
+
+    private void SweepTemps(string folder)
+    {
+        if (!Directory.Exists(folder)) return;
+
+        var cutoff = DateTime.UtcNow - TempAge;
+        foreach (var file in Directory.EnumerateFiles(folder, "*.tmp"))
+        {
+            if (OwnTemp.IsMatch(Path.GetFileName(file)) && File.GetLastWriteTimeUtc(file) < cutoff) TryDelete(file);
+        }
+    }
+
+    private void TryDelete(string file)
+    {
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "A PWA icon file could not be deleted.");
         }
     }
 }

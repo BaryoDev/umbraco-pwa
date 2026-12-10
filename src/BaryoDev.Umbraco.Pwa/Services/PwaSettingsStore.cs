@@ -438,8 +438,15 @@ internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettings
         AppCaches appCaches,
         IEventAggregator eventAggregator,
         ICacheRefresherNotificationFactory factory,
-        PwaOptionsRebuilder rebuilder)
-        : base(appCaches, eventAggregator, factory) => _rebuilder = rebuilder;
+        PwaOptionsRebuilder rebuilder,
+        IPwaIconGenerator? icons = null)
+        : base(appCaches, eventAggregator, factory)
+    {
+        _rebuilder = rebuilder;
+        _icons = icons;
+    }
+
+    private readonly IPwaIconGenerator? _icons;
 
     public override Guid RefresherUniqueId => UniqueId;
 
@@ -447,6 +454,8 @@ internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettings
 
     public override void RefreshAll()
     {
+        // The chosen image may have been saved on another server, which this one saw no notification of.
+        _icons?.Forget();
         _rebuilder.RebuildNowAndAgain();
         base.RefreshAll();
     }

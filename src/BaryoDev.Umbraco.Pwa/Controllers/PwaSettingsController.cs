@@ -36,9 +36,11 @@ public class PwaSettingsController : ManagementApiControllerBase
         _options = services.GetRequiredService<IOptionsMonitor<PwaOptions>>();
         _offlinePages = services.GetService<IPwaOfflinePageResolver>();
         _icons = services.GetService<IPwaIconGenerator>();
+        _changeToken = services.GetRequiredService<PwaOptionsChangeTokenSource>();
     }
 
     private readonly IPwaIconGenerator? _icons;
+    private readonly PwaOptionsChangeTokenSource _changeToken;
 
     /// <summary>The saved fields, the appsettings values and what the manifest uses now.</summary>
     [HttpGet("settings")]
@@ -161,13 +163,13 @@ public class PwaSettingsController : ManagementApiControllerBase
             errors.Add(offlineError);
         }
 
-        // Generated against the background colour the manifest will have after this save, and only
-        // when nothing else is wrong, so a refused save writes no files.
+        // Order: the image is only inspected here, so a bad one is still a 400 and nothing is stored.
+        // The files are made after the save has gone through, so a refused save (a conflict) leaves
+        // no new files behind. If making them then fails, the key just stored is cleared again.
+        var colour = candidate.BackgroundColor ?? _validator.Configured().BackgroundColor;
         if (errors.Count == 0
             && request.Icons is { } checkedIcons
-            && _validator.IconsError(
-                checkedIcons.MediaKey,
-                candidate.BackgroundColor ?? _validator.Configured().BackgroundColor) is { } iconsError)
+            && _validator.IconsError(checkedIcons.MediaKey, colour) is { } iconsError)
         {
             errors.Add(iconsError);
         }
@@ -185,6 +187,30 @@ public class PwaSettingsController : ManagementApiControllerBase
             return Conflict(new PwaSettingsRevision { Revision = saved.Revision });
         }
 
+        if (request.Icons is { } chosen)
+        {
+            if (chosen.MediaKey is not { } chosenKey)
+            {
+                _icons?.RemoveAll();
+            }
+            else
+            {
+                var made = _icons?.Generate(chosenKey, colour);
+                if (made is not { Ok: true })
+                {
+                    _store.TrySave(
+                        new PwaStoredSettings { Manifest = candidate, OfflinePage = offlinePage, Icons = null },
+                        saved.Revision);
+                    return BadRequest(new PwaSettingsErrors
+                    {
+                        Errors = [PwaSettingsValidator.IconsProblem(made?.Problem)],
+                    });
+                }
+
+                _changeToken.Fire();
+            }
+        }
+
         return Ok(new PwaSettingsSaveResult { Revision = saved.Revision, Warnings = validation.Warnings });
     }
 
@@ -199,6 +225,7 @@ public class PwaSettingsController : ManagementApiControllerBase
         if (!readable) return Unavailable();
 
         _store.Reset();
+        _icons?.RemoveAll();
 
         var after = _store.Read(out var read);
         if (!read) return Unavailable();
