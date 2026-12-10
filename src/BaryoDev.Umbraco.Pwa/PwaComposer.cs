@@ -58,6 +58,7 @@ public class PwaComposer : IComposer
         builder.Services.AddSingleton<Controllers.PwaReportRateLimitFilter>();
 
         builder.AddNotificationAsyncHandler<UmbracoApplicationStartingNotification, PwaMigrationHandler>();
+        builder.AddNotificationHandler<UmbracoApplicationStartingNotification, PwaSettingsStartupHandler>();
         builder.AddNotificationAsyncHandler<UmbracoApplicationStartedNotification, PwaOneShotCheckHandler>();
     }
 }

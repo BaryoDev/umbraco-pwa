@@ -236,3 +236,13 @@ internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettings
         base.RefreshAll();
     }
 }
+
+/// <summary>
+/// Options built before the database was ready carry no stored values. Firing once at startup
+/// makes the next read apply them.
+/// </summary>
+internal sealed class PwaSettingsStartupHandler(PwaOptionsChangeTokenSource changeToken)
+    : INotificationHandler<UmbracoApplicationStartingNotification>
+{
+    public void Handle(UmbracoApplicationStartingNotification notification) => changeToken.Fire();
+}
