@@ -20,10 +20,15 @@ public sealed class RecordingFormHandler : IPwaFormSubmissionHandler
     public Func<PwaFormSubmission, PwaFormSubmissionResult> Behavior { get; set; } =
         _ => PwaFormSubmissionResult.Accepted();
 
+    /// <summary>When set, used instead of <see cref="Behavior"/>, so a test can ignore the token.</summary>
+    public Func<PwaFormSubmission, CancellationToken, Task<PwaFormSubmissionResult>>? AsyncBehavior { get; set; }
+
     public Task<PwaFormSubmissionResult> SubmitAsync(PwaFormSubmission submission, CancellationToken cancellationToken)
     {
         _calls.Enqueue(submission);
-        return Task.FromResult(Behavior(submission));
+        return AsyncBehavior is { } run
+            ? run(submission, cancellationToken)
+            : Task.FromResult(Behavior(submission));
     }
 }
 

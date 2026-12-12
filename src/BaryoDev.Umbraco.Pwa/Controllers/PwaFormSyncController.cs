@@ -33,25 +33,34 @@ public class PwaFormSyncController : ControllerBase
     private const int MaxReasonLength = 300;
     private const int MaxFormIdLength = 200;
 
-    private static readonly TimeSpan HandlerTimeout = TimeSpan.FromSeconds(30);
+    private const int MaxErrorFields = 100;
+    private const int MaxErrorsPerField = 10;
+
+    // Settable so a test can cut the wait to a moment.
+    internal static TimeSpan HandlerTimeout = TimeSpan.FromSeconds(30);
+
+    private static long _originLogTicks = long.MinValue;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly IOptionsMonitor<PwaOptions> _options;
-    private readonly PwaFormSyncTokens _tokens;
-    private readonly IPwaSyncKeyStore _keys;
     private readonly IServiceProvider _services;
-    private readonly ILogger<PwaFormSyncController> _logger;
 
     // Resolved from the provider so the public constructor does not change when a dependency does.
+    // Only the options are resolved here: with the feature off nothing else is built.
     public PwaFormSyncController(IServiceProvider services)
     {
         _services = services;
         _options = services.GetRequiredService<IOptionsMonitor<PwaOptions>>();
-        _tokens = services.GetRequiredService<PwaFormSyncTokens>();
-        _keys = services.GetRequiredService<IPwaSyncKeyStore>();
-        _logger = services.GetRequiredService<ILogger<PwaFormSyncController>>();
     }
+
+    private PwaFormSyncTokens Tokens => _services.GetRequiredService<PwaFormSyncTokens>();
+
+    private IPwaSyncKeyStore Keys => _services.GetRequiredService<IPwaSyncKeyStore>();
+
+    private ILogger<PwaFormSyncController> Logger => _services.GetRequiredService<ILogger<PwaFormSyncController>>();
+
+    internal static void ResetOriginLogGate() => Interlocked.Exchange(ref _originLogTicks, long.MinValue);
 
     [HttpGet("token")]
     [ServiceFilter(typeof(PwaFormSyncRateLimitFilter))]
@@ -63,7 +72,7 @@ public class PwaFormSyncController : ControllerBase
 
         Response.Headers.CacheControl = "no-store";
 
-        var issued = _tokens.Issue(form!, PwaFormSyncLimits.TokenLifetime(sync));
+        var issued = Tokens.Issue(form!, PwaFormSyncLimits.TokenLifetime(sync));
         return Answer(StatusCodes.Status200OK, new
         {
             token = issued.Token,
@@ -82,7 +91,11 @@ public class PwaFormSyncController : ControllerBase
 
         Response.Headers.CacheControl = "no-store";
 
-        if (!IsSameOrigin()) return StatusCode(StatusCodes.Status403Forbidden);
+        if (!IsSameOrigin())
+        {
+            LogOriginRefusal();
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
 
         if (!MediaTypeHeaderValue.TryParse(Request.ContentType, out var contentType)
             || !(string.Equals(contentType.MediaType.Value, "application/json", StringComparison.OrdinalIgnoreCase)
@@ -94,7 +107,7 @@ public class PwaFormSyncController : ControllerBase
         var body = await ReadBoundedAsync(cancellationToken);
         if (body is null || !TryParse(body, out var token, out var values)) return BadRequest();
 
-        if (!_tokens.TryRead(token, out var formId, out var key, out var tokenExpiry))
+        if (!Tokens.TryRead(token, out var formId, out var key, out var tokenExpiry))
         {
             return Answer(StatusCodes.Status400BadRequest, new { status = "expired" });
         }
@@ -109,43 +122,98 @@ public class PwaFormSyncController : ControllerBase
         var expires = DateTime.UtcNow + PwaFormSyncLimits.MaxAge(sync);
         if (tokenExpiry.UtcDateTime > expires) expires = tokenExpiry.UtcDateTime;
 
+        // At most once per key: the claim is released only when the handler said nothing was saved.
         var hash = PwaFormSyncTokens.Hash(key);
-        if (!_keys.TryClaim(hash, expires)) return Answer(StatusCodes.Status200OK, new { status = "duplicate" });
+        var keys = Keys;
+        if (!keys.TryClaim(hash, expires)) return Answer(StatusCodes.Status200OK, new { status = "duplicate" });
 
         PwaFormSubmissionResult? result;
+        Task<PwaFormSubmissionResult>? running = null;
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(HandlerTimeout);
-            result = await handler.SubmitAsync(new PwaFormSubmission(formId, values), timeout.Token);
+            running = handler.SubmitAsync(new PwaFormSubmission(formId, values), timeout.Token);
+            result = await running.WaitAsync(HandlerTimeout, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            Observe(running);
+            return new EmptyResult();
         }
         catch (Exception ex)
         {
+            Observe(running);
             // The type only. A handler's message can carry what the visitor typed.
-            _keys.Release(hash);
-            _logger.LogWarning("A forms sync handler failed for form {FormId}: {ExceptionType}.", formId, ex.GetType().Name);
+            Logger.LogWarning("A forms sync handler failed for form {FormId}: {ExceptionType}.", formId, ex.GetType().Name);
             return Answer(StatusCodes.Status502BadGateway, new { status = "failed" });
         }
 
         if (result is null)
         {
-            _keys.Release(hash);
-            _logger.LogWarning("A forms sync handler returned no result for form {FormId}.", formId);
+            Logger.LogWarning("A forms sync handler returned no result for form {FormId}.", formId);
             return Answer(StatusCodes.Status502BadGateway, new { status = "failed" });
         }
 
         if (result.IsAccepted) return Answer(StatusCodes.Status200OK, new { status = "accepted" });
 
-        _keys.Release(hash);
+        try
+        {
+            keys.Release(hash);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Releasing a forms sync key failed: {ExceptionType}.", ex.GetType().Name);
+        }
 
         if (result.IsInvalid)
         {
-            return Answer(StatusCodes.Status422UnprocessableEntity, new { status = "invalid", errors = result.Errors });
+            return Answer(StatusCodes.Status422UnprocessableEntity, new { status = "invalid", errors = CapErrors(result.Errors!) });
         }
 
-        var reason = result.Reason ?? string.Empty;
-        if (reason.Length > MaxReasonLength) reason = reason[..MaxReasonLength];
-        return Answer(StatusCodes.Status422UnprocessableEntity, new { status = "rejected", reason });
+        return Answer(StatusCodes.Status422UnprocessableEntity, new { status = "rejected", reason = Cut(result.Reason ?? string.Empty) });
+    }
+
+    private static void Observe(Task? task) =>
+        task?.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+    // Never leaves half of a surrogate pair at the end.
+    private static string Cut(string text)
+    {
+        if (text.Length <= MaxReasonLength) return text;
+        var length = char.IsHighSurrogate(text[MaxReasonLength - 1]) ? MaxReasonLength - 1 : MaxReasonLength;
+        return text[..length];
+    }
+
+    private static Dictionary<string, string[]> CapErrors(IReadOnlyDictionary<string, string[]> errors)
+    {
+        var capped = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (var (name, messages) in errors)
+        {
+            if (capped.Count >= MaxErrorFields) break;
+            capped[Cut(name ?? string.Empty)] = (messages ?? [])
+                .Take(MaxErrorsPerField)
+                .Select(m => Cut(m ?? string.Empty))
+                .ToArray();
+        }
+
+        return capped;
+    }
+
+    // A site behind a proxy that does not forward the scheme and host is refused here, so the cause
+    // has to be findable. Fixed text, at most once a minute.
+    private void LogOriginRefusal()
+    {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _originLogTicks);
+        if (last != long.MinValue && now - last < 60_000) return;
+        if (Interlocked.CompareExchange(ref _originLogTicks, now, last) != last) return;
+
+        Logger.LogInformation("forms sync refused a request: origin mismatch");
     }
 
     private IActionResult Answer(int status, object body) =>
@@ -250,7 +318,7 @@ public class PwaFormSyncController : ControllerBase
 
             return true;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
         {
             return false;
         }

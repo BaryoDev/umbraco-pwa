@@ -42,8 +42,9 @@ public sealed class PwaFormSubmissionResult
     public static PwaFormSubmissionResult Accepted() => new(null, null, true);
 
     /// <summary>
-    /// The values failed validation. The visitor can fix them and submit again, and the attempt
-    /// does not count as used.
+    /// The values failed validation and nothing was saved. The visitor can fix them and submit
+    /// again, and the attempt does not count as used. At most 100 fields and 10 messages per field
+    /// are returned, and names and messages are cut to 300 characters.
     /// </summary>
     public static PwaFormSubmissionResult Invalid(IReadOnlyDictionary<string, string[]> errors)
     {

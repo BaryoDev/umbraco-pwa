@@ -131,6 +131,11 @@ public class PwaOptions
 /// With <see cref="Enabled"/> false, which is the default, nothing changes and both endpoints under
 /// <c>/umbraco/pwa/api/forms-sync</c> answer 404. Turned on, they need an
 /// <see cref="Services.IPwaFormSubmissionHandler"/> registered by the site.
+///
+/// The POST origin check compares the Origin header with the request's own scheme and host, and the
+/// rate limit partitions by the remote address. A site behind a TLS-terminating proxy must enable
+/// forwarded headers (<c>UseForwardedHeaders</c>), or every visitor is refused and every visitor
+/// shares one address and one budget.
 /// </remarks>
 public class PwaFormSyncOptions
 {

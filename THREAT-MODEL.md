@@ -190,8 +190,20 @@ changes.
 
 Claim first. The key is hashed (SHA-256) and claimed before the handler runs, so a crash between
 the handler succeeding and the response being sent can lose a submission but never duplicate one.
-A handler that returns invalid or rejected, throws or times out (30 seconds) has the key released,
-so the same token can be tried again.
+At most once per key; a failure after the claim is not retried with the same token. The key is
+released only when the handler explicitly answers invalid or rejected, which says nothing was saved.
+A handler that throws, returns null or times out (the request ends at 30 seconds even if the handler
+ignores its cancellation token), or a request the client aborts, keeps the claim. The endpoint
+answers `502` and the visitor submits again with a new token.
+
+Replay bound. A token whose submission was answered invalid or rejected can be submitted again
+until it expires, bounded by the rate limit.
+
+Proxies. The origin check compares `Origin` with the request's scheme and host, and the rate limit
+partitions by the remote address. A site behind a TLS-terminating proxy must enable forwarded
+headers (`UseForwardedHeaders`), or every visitor is refused and every visitor shares one address
+and one budget. A refused origin is logged at Information with a fixed message and no visitor data,
+at most once a minute.
 
 What is stored: the key hash and its expiry, nothing else, swept daily. Submitted values are passed
 to the handler and are never logged or written by this package, and neither is the key. A failure
