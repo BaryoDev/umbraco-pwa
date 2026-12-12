@@ -118,6 +118,28 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public string Name { get; set; }
         public bool Passed { get; set; }
     }
+    public class PwaIconFileView
+    {
+        public PwaIconFileView() { }
+        public string Purpose { get; set; }
+        public string Sizes { get; set; }
+        public string Src { get; set; }
+        public string Type { get; set; }
+    }
+    public class PwaIconsSettings
+    {
+        public PwaIconsSettings() { }
+        public System.Guid? MediaKey { get; set; }
+    }
+    public class PwaIconsView
+    {
+        public PwaIconsView() { }
+        public System.Collections.Generic.List<BaryoDev.Umbraco.Pwa.Models.PwaIconFileView> Files { get; set; }
+        public System.Guid? MediaKey { get; set; }
+        public string? Name { get; set; }
+        public string? Problem { get; set; }
+        public bool Resolved { get; set; }
+    }
     public class PwaInstallFunnel
     {
         public PwaInstallFunnel() { }
@@ -274,6 +296,7 @@ namespace BaryoDev.Umbraco.Pwa.Models
     public class PwaSettingsSaveRequest
     {
         public PwaSettingsSaveRequest() { }
+        public BaryoDev.Umbraco.Pwa.Models.PwaIconsSettings? Icons { get; set; }
         public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings? Manifest { get; set; }
         public BaryoDev.Umbraco.Pwa.Models.PwaOfflinePageSettings? OfflinePage { get; set; }
         public long? Revision { get; set; }
@@ -289,6 +312,7 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public PwaSettingsView() { }
         public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings Config { get; set; }
         public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings Effective { get; set; }
+        public BaryoDev.Umbraco.Pwa.Models.PwaIconsView Icons { get; set; }
         public BaryoDev.Umbraco.Pwa.Models.PwaOfflinePageView OfflinePage { get; set; }
         public long Revision { get; set; }
         public BaryoDev.Umbraco.Pwa.Models.PwaManifestSettings? Stored { get; set; }

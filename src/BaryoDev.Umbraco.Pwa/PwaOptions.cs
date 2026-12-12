@@ -337,6 +337,9 @@ public class PwaIcon
 
     /// <summary>"any" or "maskable". A maskable icon avoids the white circle on Android.</summary>
     public string? Purpose { get; set; }
+
+    /// <summary>Set on the icons made from the chosen media image, which have no file under wwwroot.</summary>
+    internal bool FromMedia { get; set; }
 }
 
 public class PwaScreenshot
