@@ -26,6 +26,11 @@ Plus two tables, `BaryoDevPwaInstall` and `BaryoDevPwaContentChange` (a node key
 used only while `ContentSync` is on), in the site owner's own database, and one piece of middleware
 that adds a response header.
 
+A third table, `BaryoDevPwaSyncKey`, exists for a form-sync feature that is not yet reachable. It
+holds a SHA-256 hash of a key the browser generated and an expiry time, and nothing else: no
+submitted values, no device id, no form id. It identifies no visitor, and a daily job deletes rows
+once they expire.
+
 ## Assets
 
 **The install table.** Every browser that has ever loaded the site, if `TrackInstalls` is on. It
@@ -148,7 +153,13 @@ on itself or any ancestor, and have a published URL. The same checks run when th
 and on every options rebuild. A rebuild is triggered by content publish, unpublish, move, trash and
 delete notifications, by public access saved and deleted notifications for the page or an ancestor,
 and on other servers by the settings cache refresher, each followed by a second rebuild a moment
-later in case Umbraco's caches were behind. A page that fails goes back to the configured fallback.
+later in case Umbraco's caches were behind. Domain and language saved and deleted notifications
+rebuild too. A page that fails goes back to the configured fallback, and a failed lookup is retried
+once. The worker stores the page only if its fetch ends on the same path, so a redirect to a
+sign-in page is never cached. The worker carries a keyed hash of the page's update date, made with a
+random secret kept in the stored settings row and never returned or logged. Someone reading
+`/sw.js` can learn that the page changed, and nothing about when. A page that is refused at install
+(protected, unpublished or moved away) has its old copy deleted from the cache.
 
 Thin spot: protection applied by means that raise no notification, such as a direct database edit,
 is noticed at the next rebuild (a restart or any change to the page), not at once. Only Settings

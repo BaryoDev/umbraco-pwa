@@ -117,6 +117,46 @@ public class PwaOptions
     public PwaUpdateNoticeOptions UpdateNotice { get; set; } = new();
 
     public PwaOfflineNoticeOptions OfflineNotice { get; set; } = new();
+
+    /// <summary>
+    /// Queueing form submissions made offline. Off by default.
+    /// </summary>
+    public PwaFormSyncOptions FormSync { get; set; } = new();
+}
+
+/// <summary>
+/// Settings for sending form submissions made while offline once the connection returns.
+/// </summary>
+/// <remarks>
+/// With <see cref="Enabled"/> false, which is the default, nothing changes. The option has no
+/// effect in this version.
+/// </remarks>
+public class PwaFormSyncOptions
+{
+    /// <summary>Off by default. With it off nothing changes.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>The ids of the forms that may be queued. Empty by default, so no form is.</summary>
+    public List<string> FormIds { get; set; } = new();
+
+    /// <summary>
+    /// How long a queued submission is kept on the device, in hours. Read as 1 to 720.
+    /// </summary>
+    public int MaxAgeHours { get; set; } = 72;
+
+    /// <summary>
+    /// How long a submission token stays valid, in hours. Read as 1 to 720.
+    /// </summary>
+    public int TokenLifetimeHours { get; set; } = 72;
+}
+
+internal static class PwaFormSyncLimits
+{
+    internal static TimeSpan MaxAge(PwaFormSyncOptions options) =>
+        TimeSpan.FromHours(Math.Clamp(options.MaxAgeHours, 1, 720));
+
+    internal static TimeSpan TokenLifetime(PwaFormSyncOptions options) =>
+        TimeSpan.FromHours(Math.Clamp(options.TokenLifetimeHours, 1, 720));
 }
 
 /// <summary>
@@ -414,6 +454,15 @@ public class PwaServiceWorkerOptions
 
     /// <summary>Set when the fallback is a page an editor chose, which is then precached with its assets.</summary>
     internal bool PrecacheFallbackAssets { get; set; }
+
+    /// <summary>When the chosen content page last changed. Only a keyed hash of it reaches the worker, so a republish gives new bytes.</summary>
+    internal DateTime? NavigationFallbackUpdated { get; set; }
+
+    /// <summary>The key for that hash. Never written to the worker, a log or the settings API.</summary>
+    internal string? NavigationFallbackSecret { get; set; }
+
+    /// <summary>False for the first build after a change, so the delayed build that follows gives different bytes.</summary>
+    internal bool NavigationFallbackSettled { get; set; } = true;
 
     /// <summary>
     /// Scripts the generated worker loads with <c>importScripts</c>, first thing, so a site can

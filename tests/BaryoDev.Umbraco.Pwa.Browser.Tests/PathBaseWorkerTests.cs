@@ -30,7 +30,7 @@ public class PathBaseWorkerTests
             return Promise.resolve(new Response('x', { status: 200 }));
           };
           const fakeCaches = {
-            open: async () => ({ put: async () => {} }),
+            open: async () => ({ put: async () => {}, match: async () => undefined, delete: async () => true }),
             match: async () => undefined,
             keys: async () => [],
             delete: async () => true,
