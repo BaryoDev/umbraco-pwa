@@ -35,7 +35,10 @@ public class PwaSettingsController : ManagementApiControllerBase
         _validator = services.GetRequiredService<PwaSettingsValidator>();
         _options = services.GetRequiredService<IOptionsMonitor<PwaOptions>>();
         _offlinePages = services.GetService<IPwaOfflinePageResolver>();
+        _icons = services.GetService<IPwaIconResolver>();
     }
+
+    private readonly IPwaIconResolver? _icons;
 
     /// <summary>The saved fields, the appsettings values and what the manifest uses now.</summary>
     [HttpGet("settings")]
@@ -56,7 +59,31 @@ public class PwaSettingsController : ManagementApiControllerBase
             Config = From(_validator.Configured()),
             Effective = From(_options.CurrentValue.Manifest),
             OfflinePage = OfflinePageView(stored.OfflinePage?.DocumentKey),
+            Icons = IconsView(stored.Icons?.MediaKey),
         });
+    }
+
+    private PwaIconsView IconsView(Guid? key)
+    {
+        if (key is not { } mediaKey) return new PwaIconsView();
+
+        var found = _icons?.Resolve(mediaKey);
+        return new PwaIconsView
+        {
+            MediaKey = mediaKey,
+            Name = found is { Ok: true } ? found.Name : null,
+            Resolved = found is { Ok: true },
+            Problem = found is { Ok: false } ? found.Problem : null,
+            Files = found is { Ok: true }
+                ? found.Files.Select(f => new PwaIconFileView
+                {
+                    Src = f.Src,
+                    Sizes = f.Sizes,
+                    Type = f.Type,
+                    Purpose = f.Purpose,
+                }).ToList()
+                : [],
+        };
     }
 
     private PwaOfflinePageView OfflinePageView(Guid? key)
@@ -123,6 +150,11 @@ public class PwaSettingsController : ManagementApiControllerBase
             ? (requested.DocumentKey is { } key ? new PwaStoredOfflinePage { DocumentKey = key } : null)
             : current.OfflinePage;
 
+        // A given key is checked now. A stored one is not, since a save of other fields did not break it.
+        var icons = request.Icons is { } requestedIcons
+            ? (requestedIcons.MediaKey is { } mediaKey ? new PwaStoredIcons { MediaKey = mediaKey } : null)
+            : current.Icons;
+
         var validation = _validator.Validate(candidate);
         var errors = new List<PwaSettingsError>(validation.Errors);
         if (request.OfflinePage is { } checkedPage
@@ -131,12 +163,18 @@ public class PwaSettingsController : ManagementApiControllerBase
             errors.Add(offlineError);
         }
 
+        if (request.Icons is { } checkedIcons
+            && _validator.IconsError(checkedIcons.MediaKey) is { } iconsError)
+        {
+            errors.Add(iconsError);
+        }
+
         if (errors.Count > 0)
         {
             return BadRequest(new PwaSettingsErrors { Errors = errors });
         }
 
-        var saved = _store.TrySave(new PwaStoredSettings { Manifest = candidate, OfflinePage = offlinePage }, expected);
+        var saved = _store.TrySave(new PwaStoredSettings { Manifest = candidate, OfflinePage = offlinePage, Icons = icons }, expected);
         if (saved.Conflict)
         {
             return Conflict(new PwaSettingsRevision { Revision = saved.Revision });

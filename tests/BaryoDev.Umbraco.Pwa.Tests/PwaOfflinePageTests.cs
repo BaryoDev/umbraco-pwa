@@ -964,6 +964,54 @@ public class PwaOfflinePageTests : IDisposable
         rebuilder.Settled.ShouldBeTrue();
     }
 
+    [Fact]
+    public void A_callback_runs_in_the_surviving_delayed_rebuild_only_once()
+    {
+        var rebuilder = RebuilderOver(new PwaOptionsChangeTokenSource());
+        var timers = new List<Action>();
+        rebuilder.StartTimer = (_, run) =>
+        {
+            timers.Add(run);
+            return new NoopDisposable();
+        };
+        var runs = new List<int>();
+
+        rebuilder.RebuildNowAndAgain(() => runs.Add(timers.Count));
+        rebuilder.RebuildNowAndAgain();
+        timers.Count.ShouldBe(2);
+
+        timers[0]();
+        runs.ShouldBeEmpty();
+
+        timers[1]();
+        runs.ShouldBe([2]);
+
+        timers[1]();
+        runs.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public void Callbacks_of_two_calls_both_run_once()
+    {
+        var rebuilder = RebuilderOver(new PwaOptionsChangeTokenSource());
+        var timers = new List<Action>();
+        rebuilder.StartTimer = (_, run) =>
+        {
+            timers.Add(run);
+            return new NoopDisposable();
+        };
+        var runs = new List<string>();
+
+        rebuilder.RebuildNowAndAgain(() => runs.Add("first"));
+        rebuilder.RebuildNowAndAgain(() => runs.Add("second"));
+
+        timers[0]();
+        runs.ShouldBeEmpty();
+
+        timers[1]();
+        runs.ShouldBe(["first", "second"]);
+    }
+
     private sealed class NoopDisposable : IDisposable
     {
         public void Dispose()

@@ -35,6 +35,11 @@ internal sealed class PwaStoredOfflinePage
     public Guid? DocumentKey { get; set; }
 }
 
+internal sealed class PwaStoredIcons
+{
+    public Guid? MediaKey { get; set; }
+}
+
 internal sealed class PwaStoredSettings
 {
     public long Revision { get; set; }
@@ -44,6 +49,8 @@ internal sealed class PwaStoredSettings
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PwaStoredOfflinePage? OfflinePage { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PwaStoredIcons? Icons { get; set; }
     // The key of the offline page revision. Made once, shared by every server through this row, and
     // never returned by the API or logged.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -84,6 +91,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
     private readonly DistributedCache _distributedCache;
     private readonly PwaOptionsChangeTokenSource _changeToken;
     private readonly ILogger<PwaSettingsStore> _logger;
+    private readonly IPwaIconResolver? _icons;
 
     public PwaSettingsStore(
         IKeyValueService keyValues,
@@ -91,8 +99,10 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
         IRuntimeState runtimeState,
         DistributedCache distributedCache,
         PwaOptionsChangeTokenSource changeToken,
-        ILogger<PwaSettingsStore> logger)
+        ILogger<PwaSettingsStore> logger,
+        IPwaIconResolver? icons = null)
     {
+        _icons = icons;
         _keyValues = keyValues;
         _scopeProvider = scopeProvider;
         _runtimeState = runtimeState;
@@ -145,6 +155,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
                 Revision = current.Revision + 1,
                 Manifest = document.Manifest ?? new PwaStoredManifest(),
                 OfflinePage = KeyOrNull(document.OfflinePage),
+                Icons = KeyOrNull(document.Icons),
             };
             next.RevisionSecret = string.IsNullOrWhiteSpace(current.RevisionSecret)
                 ? (next.OfflinePage is not null ? Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)) : null)
@@ -185,6 +196,9 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
     private static PwaStoredOfflinePage? KeyOrNull(PwaStoredOfflinePage? page) =>
         page?.DocumentKey is { } key && key != Guid.Empty ? new PwaStoredOfflinePage { DocumentKey = key } : null;
 
+    private static PwaStoredIcons? KeyOrNull(PwaStoredIcons? icons) =>
+        icons?.MediaKey is { } key && key != Guid.Empty ? new PwaStoredIcons { MediaKey = key } : null;
+
     private PwaStoredSettings Parse(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return new PwaStoredSettings();
@@ -201,6 +215,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
 
             document.Manifest ??= new PwaStoredManifest();
             document.OfflinePage = KeyOrNull(document.OfflinePage);
+            document.Icons = KeyOrNull(document.Icons);
             return document;
         }
         catch (JsonException ex)
@@ -214,6 +229,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
     // then the distributed cache tells every other server.
     private void Announce()
     {
+        _icons?.Forget();
         _changeToken.Fire();
         try
         {
@@ -241,10 +257,14 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
     private readonly PwaConfiguredManifest _configured;
     private readonly IPwaOfflinePageResolver? _offlinePages;
     private readonly PwaOfflinePageWatch? _watch;
+    private readonly IPwaIconResolver? _icons;
+    private readonly PwaIconsWatch? _iconsWatch;
     private readonly ICoreScopeProvider? _scopeProvider;
     private readonly IHostApplicationLifetime? _lifetime;
     private readonly ILogger<PwaSettingsOverlay>? _logger;
     private int _retryPending;
+    private readonly object _iconRetryLock = new();
+    private Guid? _iconRetriedKey;
     private Timer? _retryTimer;
     private Task _secretWork = Task.CompletedTask;
 
@@ -256,8 +276,12 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         PwaOfflinePageWatch? watch = null,
         ICoreScopeProvider? scopeProvider = null,
         IHostApplicationLifetime? lifetime = null,
-        ILogger<PwaSettingsOverlay>? logger = null)
+        ILogger<PwaSettingsOverlay>? logger = null,
+        IPwaIconResolver? icons = null,
+        PwaIconsWatch? iconsWatch = null)
     {
+        _icons = icons;
+        _iconsWatch = iconsWatch;
         _scopeProvider = scopeProvider;
         _lifetime = lifetime;
         _logger = logger;
@@ -284,8 +308,59 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
         Apply(options.Manifest, stored.Manifest);
         ApplyOfflinePage(options.ServiceWorker, stored.OfflinePage?.DocumentKey, stored.RevisionSecret);
+        ApplyIcons(options.Manifest, stored.Icons?.MediaKey);
 
         if (stored.OfflinePage is not null && string.IsNullOrWhiteSpace(stored.RevisionSecret)) QueueSecret();
+    }
+
+    // Unusable media leaves the configured icons as they were. A maskable icon the editor listed in
+    // configuration stays after the two made from the image, since none is made here.
+    private void ApplyIcons(PwaManifestOptions target, Guid? key)
+    {
+        if (_icons is null) return;
+
+        if (key is not { } mediaKey)
+        {
+            lock (_iconRetryLock) _iconRetriedKey = null;
+            _iconsWatch?.Watch(null);
+            return;
+        }
+
+        var found = _icons.Resolve(mediaKey);
+        _iconsWatch?.Watch(mediaKey, found.PathIds);
+
+        // One more try for a lookup that threw, never a loop: a second failure in a row for the
+        // same key waits. Choosing another key starts over.
+        bool retry = false;
+        lock (_iconRetryLock)
+        {
+            if (found.Transient)
+            {
+                if (_iconRetriedKey != mediaKey)
+                {
+                    _iconRetriedKey = mediaKey;
+                    retry = true;
+                }
+            }
+            else
+            {
+                _iconRetriedKey = null;
+            }
+        }
+
+        if (retry) ScheduleRetry();
+
+        if (!found.Ok) return;
+
+        var maskable = target.Icons
+            .Where(i => i.Purpose?.Contains("maskable", StringComparison.OrdinalIgnoreCase) == true)
+            .ToList();
+
+        target.Icons = found.Files
+            .Where(f => f.Purpose == PwaMediaIcons.AnyPurpose)
+            .Select(f => new PwaIcon { Src = f.Src, Sizes = f.Sizes, Type = f.Type, Purpose = f.Purpose, FromMedia = true })
+            .Concat(maskable)
+            .ToList();
     }
 
     private int _secretPending;
@@ -481,8 +556,15 @@ internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettings
         AppCaches appCaches,
         IEventAggregator eventAggregator,
         ICacheRefresherNotificationFactory factory,
-        PwaOptionsRebuilder rebuilder)
-        : base(appCaches, eventAggregator, factory) => _rebuilder = rebuilder;
+        PwaOptionsRebuilder rebuilder,
+        IPwaIconResolver? icons = null)
+        : base(appCaches, eventAggregator, factory)
+    {
+        _rebuilder = rebuilder;
+        _icons = icons;
+    }
+
+    private readonly IPwaIconResolver? _icons;
 
     public override Guid RefresherUniqueId => UniqueId;
 
@@ -490,6 +572,7 @@ internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettings
 
     public override void RefreshAll()
     {
+        _icons?.Forget();
         _rebuilder.RebuildNowAndAgain();
         base.RefreshAll();
     }
