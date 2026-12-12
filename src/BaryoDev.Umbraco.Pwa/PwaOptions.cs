@@ -117,6 +117,46 @@ public class PwaOptions
     public PwaUpdateNoticeOptions UpdateNotice { get; set; } = new();
 
     public PwaOfflineNoticeOptions OfflineNotice { get; set; } = new();
+
+    /// <summary>
+    /// Queueing form submissions made offline. Off by default.
+    /// </summary>
+    public PwaFormSyncOptions FormSync { get; set; } = new();
+}
+
+/// <summary>
+/// Settings for sending form submissions made while offline once the connection returns.
+/// </summary>
+/// <remarks>
+/// With <see cref="Enabled"/> false, which is the default, nothing changes. The option has no
+/// effect in this version.
+/// </remarks>
+public class PwaFormSyncOptions
+{
+    /// <summary>Off by default. With it off nothing changes.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>The ids of the forms that may be queued. Empty by default, so no form is.</summary>
+    public List<string> FormIds { get; set; } = new();
+
+    /// <summary>
+    /// How long a queued submission is kept on the device, in hours. Read as 1 to 720.
+    /// </summary>
+    public int MaxAgeHours { get; set; } = 72;
+
+    /// <summary>
+    /// How long a submission token stays valid, in hours. Read as 1 to 720.
+    /// </summary>
+    public int TokenLifetimeHours { get; set; } = 72;
+}
+
+internal static class PwaFormSyncLimits
+{
+    internal static TimeSpan MaxAge(PwaFormSyncOptions options) =>
+        TimeSpan.FromHours(Math.Clamp(options.MaxAgeHours, 1, 720));
+
+    internal static TimeSpan TokenLifetime(PwaFormSyncOptions options) =>
+        TimeSpan.FromHours(Math.Clamp(options.TokenLifetimeHours, 1, 720));
 }
 
 /// <summary>
