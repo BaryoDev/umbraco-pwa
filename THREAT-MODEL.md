@@ -26,6 +26,11 @@ Plus two tables, `BaryoDevPwaInstall` and `BaryoDevPwaContentChange` (a node key
 used only while `ContentSync` is on), in the site owner's own database, and one piece of middleware
 that adds a response header.
 
+A third table, `BaryoDevPwaSyncKey`, exists for a form-sync feature that is not yet reachable. It
+holds a SHA-256 hash of a key the browser generated and an expiry time, and nothing else: no
+submitted values, no device id, no form id. It identifies no visitor, and a daily job deletes rows
+once they expire.
+
 ## Assets
 
 **The install table.** Every browser that has ever loaded the site, if `TrackInstalls` is on. It

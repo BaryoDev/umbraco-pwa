@@ -317,6 +317,14 @@ namespace BaryoDev.Umbraco.Pwa
         public int MaxRequestsPerMinute { get; set; }
         public int MinIntervalHours { get; set; }
     }
+    public class PwaFormSyncOptions
+    {
+        public PwaFormSyncOptions() { }
+        public bool Enabled { get; set; }
+        public System.Collections.Generic.List<string> FormIds { get; set; }
+        public int MaxAgeHours { get; set; }
+        public int TokenLifetimeHours { get; set; }
+    }
     public class PwaIcon
     {
         public PwaIcon() { }
@@ -367,6 +375,7 @@ namespace BaryoDev.Umbraco.Pwa
     {
         public const string SectionName = "BaryoDev:Pwa";
         public PwaOptions() { }
+        public BaryoDev.Umbraco.Pwa.PwaFormSyncOptions FormSync { get; set; }
         public BaryoDev.Umbraco.Pwa.PwaInstallPromptOptions InstallPrompt { get; set; }
         public BaryoDev.Umbraco.Pwa.PwaManifestOptions Manifest { get; set; }
         public bool MarkSignedInResponsesPrivate { get; set; }

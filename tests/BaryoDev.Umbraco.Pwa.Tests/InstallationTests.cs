@@ -54,7 +54,7 @@ public class InstallationTests
         var state = scope.Database.ExecuteScalar<string>(
             "select value from umbracoKeyValue where key = 'Umbraco.Core.Upgrader.State+BaryoDevPwa'");
 
-        state.ShouldBe("baryodev-pwa-content-change");
+        state.ShouldBe("baryodev-pwa-sync-key");
     }
 
     [Fact]
