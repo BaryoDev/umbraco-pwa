@@ -1,3 +1,4 @@
+using System.Data.Common;
 using BaryoDev.Umbraco.Pwa.Persistence;
 using BaryoDev.Umbraco.Pwa.Services;
 using Microsoft.Extensions.Configuration;
@@ -38,6 +39,19 @@ public class PwaSyncKeyTests
     }
 
     [Fact]
+    public void The_sync_key_table_has_the_hash_as_its_only_primary_key()
+    {
+        using var scope = _site.Resolve<IScopeProvider>().CreateScope(autoComplete: true);
+
+        var keys = scope.Database
+            .Fetch<dynamic>("SELECT name FROM pragma_table_info(@0) WHERE pk > 0 ORDER BY pk", PwaSyncKeyDto.TableName)
+            .Select(r => (string)r.name)
+            .ToList();
+
+        keys.ShouldBe(["keyHash"]);
+    }
+
+    [Fact]
     public void Claiming_the_same_hash_twice_succeeds_once()
     {
         var hash = NewHash();
@@ -45,6 +59,65 @@ public class PwaSyncKeyTests
 
         Store.TryClaim(hash, expires).ShouldBeTrue();
         Store.TryClaim(hash, expires).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void A_claim_that_loses_the_race_to_the_constraint_returns_false()
+    {
+        var hash = NewHash();
+        var store = new MissingFastPathStore(_site.Resolve<IScopeProvider>());
+        var expires = DateTime.UtcNow.AddHours(1);
+        store.TryClaim(hash, expires).ShouldBeTrue();
+
+        var results = Enumerable.Range(0, 4).Select(_ => store.TryClaim(hash, expires)).ToList();
+
+        results.ShouldAllBe(r => !r);
+        Exists(hash).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void A_failure_that_leaves_no_row_is_rethrown()
+    {
+        var store = new FailingInsertStore(_site.Resolve<IScopeProvider>());
+
+        Should.Throw<FakeDbException>(() => store.TryClaim(NewHash(), DateTime.UtcNow.AddHours(1)));
+    }
+
+    [Fact]
+    public void A_claim_stands_when_the_callers_scope_rolls_back()
+    {
+        var hash = NewHash();
+        var provider = _site.Resolve<IScopeProvider>();
+
+        using (provider.CreateScope())
+        {
+            Store.TryClaim(hash, DateTime.UtcNow.AddHours(1)).ShouldBeTrue();
+        }
+
+        Exists(hash).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void A_duplicate_inside_a_callers_scope_does_not_poison_it()
+    {
+        var hash = NewHash();
+        var provider = _site.Resolve<IScopeProvider>();
+        Store.TryClaim(hash, DateTime.UtcNow.AddHours(1)).ShouldBeTrue();
+
+        using var scope = provider.CreateScope();
+        Store.TryClaim(hash, DateTime.UtcNow.AddHours(1)).ShouldBeFalse();
+        scope.Complete();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789")]
+    [InlineData("zzzzzz0123456789abcdef0123456789abcdef0123456789abcdef0123456789")]
+    public void A_hash_that_is_not_64_lowercase_hex_is_refused(string hash)
+    {
+        Should.Throw<ArgumentException>(() => Store.TryClaim(hash, DateTime.UtcNow.AddHours(1)));
+        Should.Throw<ArgumentException>(() => Store.Release(hash));
     }
 
     [Fact]
@@ -117,6 +190,19 @@ public class PwaSyncKeyTests
         options.FormSync.FormIds.ShouldBeEmpty();
     }
 
+    [Fact]
+    public void Configuration_turns_form_sync_on_and_lists_its_forms()
+    {
+        var options = Bind(new Dictionary<string, string?>
+        {
+            ["BaryoDev:Pwa:FormSync:Enabled"] = "true",
+            ["BaryoDev:Pwa:FormSync:FormIds:0"] = "contact",
+        });
+
+        options.FormSync.Enabled.ShouldBeTrue();
+        options.FormSync.FormIds.ShouldBe(["contact"]);
+    }
+
     [Theory]
     [InlineData(-5, 1)]
     [InlineData(0, 1)]
@@ -138,5 +224,23 @@ public class PwaSyncKeyTests
         var options = new PwaOptions();
         configuration.GetSection(PwaOptions.SectionName).Bind(options);
         return options;
+    }
+
+    private sealed class FakeDbException : DbException
+    {
+    }
+
+    private sealed class MissingFastPathStore : PwaSyncKeyStore
+    {
+        public MissingFastPathStore(IScopeProvider scopeProvider) : base(scopeProvider) { }
+
+        internal override bool ExistsFastPath(string keyHash) => false;
+    }
+
+    private sealed class FailingInsertStore : PwaSyncKeyStore
+    {
+        public FailingInsertStore(IScopeProvider scopeProvider) : base(scopeProvider) { }
+
+        internal override void Insert(string keyHash, DateTime expiresAt) => throw new FakeDbException();
     }
 }

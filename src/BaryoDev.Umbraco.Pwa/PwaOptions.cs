@@ -128,9 +128,8 @@ public class PwaOptions
 /// Settings for sending form submissions made while offline once the connection returns.
 /// </summary>
 /// <remarks>
-/// This feature is not complete until the changes that follow this one: today these settings are
-/// read by nothing a visitor can reach. With <see cref="Enabled"/> false, which is the default,
-/// nothing changes.
+/// With <see cref="Enabled"/> false, which is the default, nothing changes. The option has no
+/// effect in this version.
 /// </remarks>
 public class PwaFormSyncOptions
 {
