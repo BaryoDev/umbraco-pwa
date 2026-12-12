@@ -182,6 +182,11 @@ public class PwaSettingsOverlayTests
         source.GetChangeToken().RegisterChangeCallback(_ => Interlocked.Increment(ref fires), null);
 
         for (var i = 0; i < 5; i++) overlay.PostConfigure(null, new PwaOptions());
+
+        // A fixed sleep lost to a busy runner: the timer callback waits for a pool thread while
+        // other test classes boot Umbraco. Wait for the first fire, then give a second one time
+        // to show up if it was ever scheduled.
+        SpinWait.SpinUntil(() => Volatile.Read(ref fires) > 0, TimeSpan.FromSeconds(20)).ShouldBeTrue();
         Thread.Sleep(600);
 
         fires.ShouldBe(1);

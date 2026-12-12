@@ -88,6 +88,10 @@ public class PwaComposer : IComposer
         builder.AddNotificationHandler<MediaMovedNotification, PwaIconsHandler>();
         builder.AddNotificationHandler<MediaMovedToRecycleBinNotification, PwaIconsHandler>();
         builder.AddNotificationHandler<MediaDeletedNotification, PwaIconsHandler>();
+        builder.AddNotificationHandler<DomainSavedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<DomainDeletedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<LanguageSavedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<LanguageDeletedNotification, PwaOfflinePageHandler>();
     }
 }
 

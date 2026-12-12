@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
@@ -49,6 +51,10 @@ internal sealed class PwaStoredSettings
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PwaStoredIcons? Icons { get; set; }
+    // The key of the offline page revision. Made once, shared by every server through this row, and
+    // never returned by the API or logged.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RevisionSecret { get; set; }
 }
 
 internal readonly record struct PwaSaveResult(bool Conflict, long Revision);
@@ -151,6 +157,9 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
                 OfflinePage = KeyOrNull(document.OfflinePage),
                 Icons = KeyOrNull(document.Icons),
             };
+            next.RevisionSecret = string.IsNullOrWhiteSpace(current.RevisionSecret)
+                ? (next.OfflinePage is not null ? Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)) : null)
+                : current.RevisionSecret;
 
             if (!_keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json)))
             {
@@ -250,9 +259,13 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
     private readonly PwaOfflinePageWatch? _watch;
     private readonly IPwaIconResolver? _icons;
     private readonly PwaIconsWatch? _iconsWatch;
+    private readonly ICoreScopeProvider? _scopeProvider;
+    private readonly IHostApplicationLifetime? _lifetime;
+    private readonly ILogger<PwaSettingsOverlay>? _logger;
     private int _retryPending;
     private int _iconRetried;
     private Timer? _retryTimer;
+    private Task _secretWork = Task.CompletedTask;
 
     public PwaSettingsOverlay(
         IPwaSettingsStore store,
@@ -260,11 +273,17 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         PwaConfiguredManifest configured,
         IPwaOfflinePageResolver? offlinePages = null,
         PwaOfflinePageWatch? watch = null,
+        ICoreScopeProvider? scopeProvider = null,
+        IHostApplicationLifetime? lifetime = null,
+        ILogger<PwaSettingsOverlay>? logger = null,
         IPwaIconResolver? icons = null,
         PwaIconsWatch? iconsWatch = null)
     {
         _icons = icons;
         _iconsWatch = iconsWatch;
+        _scopeProvider = scopeProvider;
+        _lifetime = lifetime;
+        _logger = logger;
         _store = store;
         _changeToken = changeToken;
         _configured = configured;
@@ -287,8 +306,10 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         }
 
         Apply(options.Manifest, stored.Manifest);
-        ApplyOfflinePage(options.ServiceWorker, stored.OfflinePage?.DocumentKey);
+        ApplyOfflinePage(options.ServiceWorker, stored.OfflinePage?.DocumentKey, stored.RevisionSecret);
         ApplyIcons(options.Manifest, stored.Icons?.MediaKey);
+
+        if (stored.OfflinePage is not null && string.IsNullOrWhiteSpace(stored.RevisionSecret)) QueueSecret();
     }
 
     // Unusable media leaves the configured icons as they were. A maskable icon the editor listed in
@@ -329,18 +350,86 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
             .ToList();
     }
 
+    private int _secretPending;
+
+    /// <summary>Completes when the most recently queued secret work has finished.</summary>
+    internal Task SecretWork => Volatile.Read(ref _secretWork);
+
+    // Off the thread that is building options, and without its execution context, so Umbraco's
+    // ambient scope does not follow it. The work makes its own scope.
+    private void QueueSecret()
+    {
+        if (_lifetime?.ApplicationStopping.IsCancellationRequested == true) return;
+        if (Interlocked.CompareExchange(ref _secretPending, 1, 0) != 0) return;
+
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _secretWork, done.Task);
+
+        AsyncFlowControl? suppressed = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.SuppressFlow();
+        try
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    if (_lifetime?.ApplicationStopping.IsCancellationRequested == true) return;
+
+                    using var scope = _scopeProvider?.CreateCoreScope(autoComplete: true);
+                    EnsureSecret();
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "The PWA revision secret could not be stored.");
+                }
+                finally
+                {
+                    Volatile.Write(ref _secretPending, 0);
+                    done.TrySetResult();
+                }
+            }, null);
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref _secretPending, 0);
+            done.TrySetResult();
+            _logger?.LogWarning(ex, "The PWA revision secret could not be queued.");
+        }
+        finally
+        {
+            suppressed?.Undo();
+        }
+    }
+
+    /// <summary>
+    /// Gives a stored page a revision secret through the store's compare-and-set save. A server that
+    /// loses the race finds the winner's secret on the next read and stops, so all end with one value.
+    /// </summary>
+    internal void EnsureSecret()
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var stored = _store.Read(out var read);
+            if (!read || stored.OfflinePage is null || !string.IsNullOrWhiteSpace(stored.RevisionSecret)) return;
+
+            if (!_store.TrySave(stored, stored.Revision).Conflict) return;
+        }
+    }
+
     // A page that no longer resolves is ignored silently and the fallback stays whatever appsettings
     // said, so a dead URL never reaches the worker.
-    private void ApplyOfflinePage(PwaServiceWorkerOptions target, Guid? key)
+    private void ApplyOfflinePage(PwaServiceWorkerOptions target, Guid? key, string? secret)
     {
         if (_offlinePages is null) return;
 
         var page = key is { } k ? _offlinePages.Resolve(k) : null;
-        _watch?.Watch(key, page?.PathIds ?? []);
+        _watch?.Watch(key, page?.PathIds ?? [], page?.Failed == true);
 
         if (page is not { Resolved: true, Url: { } url }) return;
 
         target.NavigationFallback = url;
+        target.NavigationFallbackUpdated = page.Updated;
+        target.NavigationFallbackSecret = secret;
+        target.NavigationFallbackSettled = _watch?.Settled ?? true;
         target.PrecacheFallbackAssets = true;
     }
 
