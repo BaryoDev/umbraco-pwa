@@ -251,6 +251,7 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
     private readonly IPwaIconResolver? _icons;
     private readonly PwaIconsWatch? _iconsWatch;
     private int _retryPending;
+    private int _iconRetried;
     private Timer? _retryTimer;
 
     public PwaSettingsOverlay(
@@ -296,10 +297,25 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
     {
         if (_icons is null) return;
 
-        _iconsWatch?.Watch(key);
-        if (key is not { } mediaKey) return;
+        if (key is not { } mediaKey)
+        {
+            _iconsWatch?.Watch(null);
+            return;
+        }
 
         var found = _icons.Resolve(mediaKey);
+        _iconsWatch?.Watch(mediaKey, found.PathIds);
+
+        // One more try for a lookup that threw, never a loop: a second failure in a row waits.
+        if (found.Transient)
+        {
+            if (Interlocked.CompareExchange(ref _iconRetried, 1, 0) == 0) ScheduleRetry();
+        }
+        else
+        {
+            Volatile.Write(ref _iconRetried, 0);
+        }
+
         if (!found.Ok) return;
 
         var maskable = target.Icons
@@ -308,7 +324,7 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
         target.Icons = found.Files
             .Where(f => f.Purpose == PwaMediaIcons.AnyPurpose)
-            .Select(f => new PwaIcon { Src = f.Src, Sizes = f.Sizes, Type = f.Type, Purpose = f.Purpose })
+            .Select(f => new PwaIcon { Src = f.Src, Sizes = f.Sizes, Type = f.Type, Purpose = f.Purpose, FromMedia = true })
             .Concat(maskable)
             .ToList();
     }

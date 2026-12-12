@@ -71,7 +71,7 @@ public class PwaSettingsController : ManagementApiControllerBase
         return new PwaIconsView
         {
             MediaKey = mediaKey,
-            Name = found?.Name,
+            Name = found is { Ok: true } ? found.Name : null,
             Resolved = found is { Ok: true },
             Problem = found is { Ok: false } ? found.Problem : null,
             Files = found is { Ok: true }

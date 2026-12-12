@@ -121,6 +121,7 @@ internal sealed class PwaOptionsRebuilder
     private readonly object _gate = new();
     private Timer? _timer;
     private bool _stopping;
+    private Action? _beforeAgain;
 
     public PwaOptionsRebuilder(
         PwaOptionsChangeTokenSource changeToken,
@@ -140,8 +141,9 @@ internal sealed class PwaOptionsRebuilder
         });
     }
 
-    public void RebuildNowAndAgain()
+    public void RebuildNowAndAgain(Action? beforeAgain = null)
     {
+        if (beforeAgain is not null) Volatile.Write(ref _beforeAgain, beforeAgain);
         Rebuild();
         Schedule();
     }
@@ -196,6 +198,15 @@ internal sealed class PwaOptionsRebuilder
             _timer?.Dispose();
             _timer = null;
             if (_stopping) return;
+        }
+
+        try
+        {
+            Interlocked.Exchange(ref _beforeAgain, null)?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The step before the second PWA options rebuild failed.");
         }
 
         Rebuild();

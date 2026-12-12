@@ -281,14 +281,12 @@ any icon you configured with a `Purpose` containing `maskable`.
 - **No maskable icon is made.** To get one, make your own image and list it in configuration with
   `"Purpose": "maskable"`. It is kept after the two generated icons. Splash screens are not
   generated either.
-- **When the image goes away** the configured icons apply as before. The settings screen shows why.
+- **When the image goes away** the configured icons apply as before. The reason is in `icons.problem` of the settings `GET`, since the dashboard has no icons screen yet.
 - **Apple touch icon.** The package does not write a head tag. `GET .../baryodev/pwa/settings`
   returns the 180 by 180 URL in `icons.files`, in the entry whose `purpose` is `apple-touch-icon`.
-  Add this one line to your layout's `<head>`, with that URL:
-
-  ```html
-  <link rel="apple-touch-icon" href="/media/abc/logo.png?width=180&height=180&rmode=pad&format=png&v=1a2b3c4d">
-  ```
+  Add one `<link rel="apple-touch-icon" href="...">` line to your layout's `<head>`, with that
+  URL. It is the image's own address with the width, the height, `format=png` and a cache buster
+  that changes when the image is replaced.
 
 Send `{ "icons": { "mediaKey": "<key>" } }` in the settings `PUT` to choose an image, and
 `{ "icons": { "mediaKey": null } }` to clear it. Leaving `icons` out keeps what is stored, and

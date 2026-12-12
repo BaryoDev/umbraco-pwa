@@ -193,6 +193,18 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
                 continue;
             }
 
+            if (icon.FromMedia)
+            {
+                checks.Add(new PwaCheck
+                {
+                    Name = $"Icon {required}",
+                    Passed = true,
+                    Detail = $"{icon.Src} (made from the chosen media image)",
+                });
+
+                continue;
+            }
+
             var (reachable, detail) = await Reachable(icon.Src, ct);
 
             checks.Add(new PwaCheck

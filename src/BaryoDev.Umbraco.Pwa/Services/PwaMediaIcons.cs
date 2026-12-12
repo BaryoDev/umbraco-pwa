@@ -27,7 +27,8 @@ internal sealed record PwaIconSource(
     string? Problem,
     string? Url,
     DateTime UpdateDate = default,
-    bool Transient = false);
+    bool Transient = false,
+    IReadOnlyList<int>? PathIds = null);
 
 internal interface IPwaIconSourceResolver
 {
@@ -37,7 +38,7 @@ internal interface IPwaIconSourceResolver
 
 internal sealed record PwaIconFile(string Src, string Sizes, string Type, string Purpose);
 
-internal sealed record PwaMediaIcons(string? Name, string? Problem, IReadOnlyList<PwaIconFile> Files, bool Transient = false)
+internal sealed record PwaMediaIcons(string? Name, string? Problem, IReadOnlyList<PwaIconFile> Files, bool Transient = false, IReadOnlyList<int>? PathIds = null)
 {
     public const string AnyPurpose = "any";
     public const string AppleTouchPurpose = "apple-touch-icon";
@@ -67,24 +68,31 @@ internal sealed class PwaIconResolver : IPwaIconResolver
     private readonly IPwaIconSourceResolver _sources;
     private readonly IServiceScopeFactory _scopes;
     private readonly ILogger<PwaIconResolver> _logger;
-    private readonly ConcurrentDictionary<Guid, PwaMediaIcons> _cache = new();
+    private readonly TimeProvider _time;
+    private readonly ConcurrentDictionary<Guid, (PwaMediaIcons Icons, DateTimeOffset Expires)> _cache = new();
+
+    /// <summary>How long an answer is kept, so a server that missed a notification catches up.</summary>
+    internal static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
 
     public PwaIconResolver(
         IPwaIconSourceResolver sources,
         IServiceScopeFactory scopes,
-        ILogger<PwaIconResolver> logger)
+        ILogger<PwaIconResolver> logger,
+        TimeProvider? time = null)
     {
         _sources = sources;
         _scopes = scopes;
         _logger = logger;
+        _time = time ?? TimeProvider.System;
     }
 
     public PwaMediaIcons Resolve(Guid mediaKey)
     {
-        if (_cache.TryGetValue(mediaKey, out var cached)) return cached;
+        var now = _time.GetUtcNow();
+        if (_cache.TryGetValue(mediaKey, out var cached) && cached.Expires > now) return cached.Icons;
 
         var result = Check(mediaKey);
-        if (!result.Transient) _cache[mediaKey] = result;
+        if (!result.Transient) _cache[mediaKey] = (result, now + Lifetime);
         return result;
     }
 
@@ -93,25 +101,25 @@ internal sealed class PwaIconResolver : IPwaIconResolver
         var source = _sources.Resolve(mediaKey);
         if (source.Problem is not null || string.IsNullOrWhiteSpace(source.Url))
         {
-            return Unusable(source.Name, source.Problem ?? "That media item has no image file.", source.Transient);
+            return Unusable(source.Name, source.Problem ?? "That media item has no image file.", source.Transient, source.PathIds);
         }
 
         var url = source.Url;
         var path = url.Split('?', '#')[0];
         if (!IsSitePath(url))
         {
-            return Unusable(source.Name, "The file of that media item has no address on this site.");
+            return Unusable(source.Name, "The file of that media item has no address on this site.", ids: source.PathIds);
         }
 
         var extension = Path.GetExtension(path).ToLowerInvariant();
         if (extension == ".svg")
         {
-            return Unusable(source.Name, "An SVG cannot be used here. Export it as a PNG and choose that image.");
+            return Unusable(source.Name, "An SVG cannot be used here. Export it as a PNG and choose that image.", ids: source.PathIds);
         }
 
         if (!Extensions.Contains(extension))
         {
-            return Unusable(source.Name, "Choose a PNG, JPG, WEBP or GIF image.");
+            return Unusable(source.Name, "Choose a PNG, JPG, WEBP or GIF image.", ids: source.PathIds);
         }
 
         try
@@ -125,7 +133,7 @@ internal sealed class PwaIconResolver : IPwaIconResolver
             var apple = Build(generator, url, 180, stamp);
             if (any192 is null || any512 is null || apple is null)
             {
-                return Unusable(source.Name, "This site's image pipeline gave no address for that image.");
+                return Unusable(source.Name, "This site's image pipeline gave no address for that image.", ids: source.PathIds);
             }
 
             return new PwaMediaIcons(source.Name, null,
@@ -133,12 +141,12 @@ internal sealed class PwaIconResolver : IPwaIconResolver
                 new PwaIconFile(any192, "192x192", "image/png", PwaMediaIcons.AnyPurpose),
                 new PwaIconFile(any512, "512x512", "image/png", PwaMediaIcons.AnyPurpose),
                 new PwaIconFile(apple, "180x180", "image/png", PwaMediaIcons.AppleTouchPurpose),
-            ]);
+            ], false, source.PathIds);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "The PWA icon URLs could not be built.");
-            return Unusable(source.Name, "The image pipeline could not be asked just now. Try again in a moment.", transient: true);
+            return Unusable(source.Name, "The image pipeline could not be asked just now. Try again in a moment.", transient: true, ids: source.PathIds);
         }
     }
 
@@ -174,8 +182,8 @@ internal sealed class PwaIconResolver : IPwaIconResolver
         && !url.Contains('\\')
         && !url.Any(PwaAssetGenerator.IsSpaceOrControl);
 
-    private static PwaMediaIcons Unusable(string? name, string problem, bool transient = false) =>
-        new(name, problem, [], transient);
+    private static PwaMediaIcons Unusable(string? name, string problem, bool transient = false, IReadOnlyList<int>? ids = null) =>
+        new(name, problem, [], transient, ids);
 }
 
 /// <summary>
@@ -201,15 +209,17 @@ internal sealed class PwaMediaIconSource : IPwaIconSourceResolver
 
             var entity = services.GetRequiredService<IEntityService>().Get(mediaKey, UmbracoObjectTypes.Media);
             if (entity is null) return new PwaIconSource(null, "That media item no longer exists.", null);
-            if (entity.Trashed) return new PwaIconSource(entity.Name, "That media item is in the recycle bin.", null);
+
+            var ids = PathIds(entity);
+            if (entity.Trashed) return new PwaIconSource(entity.Name, "That media item is in the recycle bin.", null, PathIds: ids);
 
             var media = services.GetRequiredService<IMediaService>().GetById(entity.Id);
-            if (media is null) return new PwaIconSource(entity.Name, "That media item no longer exists.", null);
+            if (media is null) return new PwaIconSource(entity.Name, "That media item no longer exists.", null, PathIds: ids);
 
             var path = FilePath(media.GetValue<string>("umbracoFile"));
-            if (path is null) return new PwaIconSource(entity.Name, "That media item has no image file.", null);
+            if (path is null) return new PwaIconSource(entity.Name, "That media item has no image file.", null, PathIds: ids);
 
-            return new PwaIconSource(entity.Name, null, path, entity.UpdateDate);
+            return new PwaIconSource(entity.Name, null, path, media.UpdateDate, PathIds: ids);
         }
         catch (Exception ex)
         {
@@ -217,6 +227,15 @@ internal sealed class PwaMediaIconSource : IPwaIconSourceResolver
             return new PwaIconSource(null, "That media item could not be checked just now. Try again in a moment.", null, Transient: true);
         }
     }
+
+    internal static int[] PathIds(ITreeEntity entity) =>
+        entity.Path.Split(',')
+            .Select(p => int.TryParse(p, out var id) ? id : (int?)null)
+            .Where(id => id is not null)
+            .Select(id => id!.Value)
+            .Append(entity.Id)
+            .Distinct()
+            .ToArray();
 
     // A plain path, or image cropper JSON with a src member.
     internal static string? FilePath(string? value)
@@ -248,7 +267,7 @@ internal sealed class PwaMediaIconSource : IPwaIconSourceResolver
 /// </summary>
 internal sealed class PwaIconsWatch
 {
-    private sealed record Watched(Guid Key);
+    private sealed record Watched(Guid Key, IReadOnlyList<int> Ids);
 
     private readonly PwaOptionsRebuilder _rebuilder;
     private readonly DistributedCache _distributedCache;
@@ -268,10 +287,13 @@ internal sealed class PwaIconsWatch
         _icons = icons;
     }
 
-    public void Watch(Guid? key) => Volatile.Write(ref _watched, key is { } k ? new Watched(k) : null);
+    public void Watch(Guid? key, IReadOnlyList<int>? ids = null) =>
+        Volatile.Write(ref _watched, key is { } k ? new Watched(k, ids ?? []) : null);
 
+    /// <summary>True when one of the entities is the watched item or a folder above it.</summary>
     public bool Concerns(IEnumerable<IEntity> entities) =>
-        Volatile.Read(ref _watched) is { } watched && entities.Any(e => e.Key == watched.Key);
+        Volatile.Read(ref _watched) is { } watched
+        && entities.Any(e => e.Key == watched.Key || watched.Ids.Contains(e.Id));
 
     // Runs on an editor's saving thread, so nothing may throw out of it.
     public void Changed(IEnumerable<IEntity> entities)
@@ -281,7 +303,7 @@ internal sealed class PwaIconsWatch
             if (!Concerns(entities)) return;
 
             _icons?.Forget();
-            _rebuilder.RebuildNowAndAgain();
+            _rebuilder.RebuildNowAndAgain(() => _icons?.Forget());
             _distributedCache.RefreshAll(PwaSettingsCacheRefresher.UniqueId);
         }
         catch (Exception ex)

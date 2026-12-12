@@ -7,8 +7,11 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
+using Microsoft.Extensions.DependencyInjection;
 using Umbraco.Cms.Core.Cache;
+using Umbraco.Cms.Core.Events;
 using Umbraco.Cms.Core.Models.Entities;
+using Umbraco.Cms.Core.Notifications;
 
 namespace BaryoDev.Umbraco.Pwa.Tests;
 
@@ -317,6 +320,109 @@ public class PwaIconsApiTests : IDisposable
         resolver.Forget();
         resolver.Resolve(key).Ok.ShouldBeTrue();
         counting.Calls.ShouldBe(2);
+    }
+
+    [Fact]
+    public void A_notification_for_a_folder_above_the_watched_item_rebuilds_the_options()
+    {
+        var source = new PwaOptionsChangeTokenSource();
+        var watch = IsolatedWatch(source);
+        watch.Watch(Source(), [-1, 20, 30]);
+
+        var unrelated = source.GetChangeToken();
+        watch.Changed([new EntitySlim { Key = Guid.NewGuid(), Id = 99 }]);
+        unrelated.HasChanged.ShouldBeFalse();
+
+        var folder = source.GetChangeToken();
+        watch.Changed([new EntitySlim { Key = Guid.NewGuid(), Id = 20 }]);
+        folder.HasChanged.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void The_four_media_notifications_have_the_icons_handler_registered()
+    {
+        _site.Services.GetServices<INotificationHandler<MediaSavedNotification>>().ShouldContain(h => h is PwaIconsHandler);
+        _site.Services.GetServices<INotificationHandler<MediaMovedNotification>>().ShouldContain(h => h is PwaIconsHandler);
+        _site.Services.GetServices<INotificationHandler<MediaMovedToRecycleBinNotification>>().ShouldContain(h => h is PwaIconsHandler);
+        _site.Services.GetServices<INotificationHandler<MediaDeletedNotification>>().ShouldContain(h => h is PwaIconsHandler);
+    }
+
+    [Fact]
+    public void A_remembered_answer_expires_after_five_minutes()
+    {
+        var key = Source();
+        var counting = new CountingSources(TestIconSources.Instance);
+        var clock = new FakeClock();
+        var resolver = new PwaIconResolver(
+            counting,
+            _site.Resolve<IServiceScopeFactory>(),
+            NullLogger<PwaIconResolver>.Instance,
+            clock);
+
+        resolver.Resolve(key);
+        clock.Now += TimeSpan.FromMinutes(4);
+        resolver.Resolve(key);
+        counting.Calls.ShouldBe(1);
+
+        clock.Now += TimeSpan.FromMinutes(2);
+        resolver.Resolve(key);
+        counting.Calls.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task The_second_rebuild_runs_the_step_before_it()
+    {
+        var done = new TaskCompletionSource();
+        var rebuilder = new PwaOptionsRebuilder(
+            new PwaOptionsChangeTokenSource(),
+            _site.Resolve<IHostApplicationLifetime>(),
+            NullLogger<PwaOptionsRebuilder>.Instance);
+
+        rebuilder.RebuildNowAndAgain(() => done.TrySetResult());
+
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+
+    [Fact]
+    public async Task A_trashed_item_has_no_name_in_the_settings_view()
+    {
+        var key = Source();
+        Body<PwaSettingsSaveResult>(await Put(key), 200);
+
+        TestIconSources.Instance.Replace(key, "/media/test/logo.png", problem: "That media item is in the recycle bin.");
+        _site.Resolve<IPwaIconResolver>().Forget();
+
+        var view = Get().Icons;
+        view.Resolved.ShouldBeFalse();
+        view.Name.ShouldBeNull();
+    }
+
+    [Fact]
+    public void A_plain_string_is_the_file_path()
+    {
+        PwaMediaIconSource.FilePath("/media/abc/logo.png").ShouldBe("/media/abc/logo.png");
+    }
+
+    [Fact]
+    public void Image_cropper_json_gives_its_src()
+    {
+        PwaMediaIconSource.FilePath("""{"src":"/media/abc/logo.png","crops":[]}""").ShouldBe("/media/abc/logo.png");
+    }
+
+    [Theory]
+    [InlineData("{ not json")]
+    [InlineData("""{"src":5}""")]
+    [InlineData("""{"other":"x"}""")]
+    public void Malformed_or_srcless_json_gives_no_path_and_does_not_throw(string value)
+    {
+        PwaMediaIconSource.FilePath(value).ShouldBeNull();
+    }
+
+    private sealed class FakeClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private sealed class CountingSources(IPwaIconSourceResolver inner) : IPwaIconSourceResolver
