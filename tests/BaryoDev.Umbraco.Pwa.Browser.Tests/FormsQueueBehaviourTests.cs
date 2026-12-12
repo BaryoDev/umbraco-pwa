@@ -350,7 +350,9 @@ public class FormsQueueBehaviourTests
     [Fact]
     public async Task A_prefetched_token_that_expired_is_replaced_once_and_the_item_is_sent()
     {
-        var s = await Open(prepare: () => Hook("expired-tokens", 1));
+        // One expired token per prefetch, since the order the page fetches them in is not fixed. Open
+        // waits for all of them, so the replacement fetched later gets a real one.
+        var s = await Open(prepare: () => Hook("expired-tokens", EligibleForms));
         await s.Page.Context.SetOfflineAsync(true);
         await Submit(s.Page);
         await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
