@@ -304,22 +304,23 @@ public class FormsQueueBehaviourTests
         await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
         var original = (await Items(s.Page))[0].Clone();
 
-        await s.Page.Context.SetOfflineAsync(false);
-        await s.Page.EvaluateAsync(
-            """
-            async (json) => {
-              const item = JSON.parse(json);
-              await fetch('/umbraco/pwa/api/forms-sync', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token: item.token, values: item.values })
-              });
-            }
-            """,
-            original.GetRawText());
+        // Set up while still offline. Chromium fires the sync itself when the connection returns, and
+        // a replay racing the setup could finish first and mark the item sent.
+        await PutItem(s.Page, original, new { attempted = true });
+        using (var claim = new HttpRequestMessage(HttpMethod.Post, _site.BaseUrl + "/umbraco/pwa/api/forms-sync")
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new { token = original.GetProperty("token").GetString(), values = original.GetProperty("values") }),
+                System.Text.Encoding.UTF8,
+                "application/json"),
+        })
+        {
+            claim.Headers.Add("Origin", _site.BaseUrl);
+            (await Http.SendAsync(claim)).EnsureSuccessStatusCode();
+        }
         (await CallCount()).ShouldBe(1);
 
-        await PutItem(s.Page, original, new { attempted = true });
+        await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
         await WaitFor("item state failed", async () => await StateIs(s.Page, "failed"));
 
