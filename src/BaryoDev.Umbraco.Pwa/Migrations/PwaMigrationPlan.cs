@@ -25,6 +25,8 @@ internal class PwaMigrationPlan : MigrationPlan
 
     public const string ContentChangeState = "baryodev-pwa-content-change";
 
+    public const string SyncKeyState = "baryodev-pwa-sync-key";
+
     public PwaMigrationPlan() : base("BaryoDevPwa")
     {
         From(string.Empty)
@@ -33,7 +35,27 @@ internal class PwaMigrationPlan : MigrationPlan
             .To<AddInstallFunnelColumns>(InstallFunnelState)
             .To<AddOfflineUseColumns>(OfflineUseState)
             .To<AddActiveDayColumns>(ActiveDaysState)
-            .To<AddPwaContentChangeTable>(ContentChangeState);
+            .To<AddPwaContentChangeTable>(ContentChangeState)
+            .To<AddPwaSyncKeyTable>(SyncKeyState);
+    }
+}
+
+internal class AddPwaSyncKeyTable : AsyncMigrationBase
+{
+    public AddPwaSyncKeyTable(IMigrationContext context) : base(context)
+    {
+    }
+
+    protected override Task MigrateAsync()
+    {
+        if (TableExists(PwaSyncKeyDto.TableName))
+        {
+            Logger.LogDebug("{Table} already exists, skipping", PwaSyncKeyDto.TableName);
+            return Task.CompletedTask;
+        }
+
+        Create.Table<PwaSyncKeyDto>().Do();
+        return Task.CompletedTask;
     }
 }
 

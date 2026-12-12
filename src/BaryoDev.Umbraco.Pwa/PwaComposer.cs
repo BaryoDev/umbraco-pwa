@@ -40,6 +40,8 @@ public class PwaComposer : IComposer
 
         builder.Services.AddSingleton<IPwaInstallService, PwaInstallService>();
         builder.Services.AddRecurringBackgroundJob<PwaInstallRetentionJob>();
+        builder.Services.AddSingleton<IPwaSyncKeyStore, PwaSyncKeyStore>();
+        builder.Services.AddRecurringBackgroundJob<PwaSyncKeyRetentionJob>();
         builder.Services.AddSingleton<IPwaAssetGenerator, PwaAssetGenerator>();
 
         builder.Services.AddSingleton<PwaReadinessService>();
