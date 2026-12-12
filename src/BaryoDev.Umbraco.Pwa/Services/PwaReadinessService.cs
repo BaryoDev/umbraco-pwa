@@ -509,16 +509,18 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
     private PwaCheck FormsSyncCheck(PwaOptions o)
     {
         var forms = o.FormSync.FormIds
-            .Where(i => !string.IsNullOrWhiteSpace(i))
+            .Where(i => !string.IsNullOrWhiteSpace(i) && i.Length <= 200)
             .Distinct(StringComparer.Ordinal)
             .Count();
 
-        // Resolved from a scope because a handler is usually scoped. Only looked up, never called.
+        // Registration is asked of the container, so the handler is never built and a constructor
+        // that throws cannot break the dashboard.
         var hasHandler = false;
         if (_scopes is not null)
         {
             using var scope = _scopes.CreateScope();
-            hasHandler = scope.ServiceProvider.GetService<IPwaFormSubmissionHandler>() is not null;
+            hasHandler = scope.ServiceProvider.GetService<IServiceProviderIsService>()
+                ?.IsService(typeof(IPwaFormSubmissionHandler)) == true;
         }
 
         var problems = new List<string>();

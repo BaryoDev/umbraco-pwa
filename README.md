@@ -577,6 +577,9 @@ The package registers no handler, so a site has to supply one. Until it does, th
 example writes them through an interface the site supplies, `IEnquiryStore` here:
 
 ```csharp
+using BaryoDev.Umbraco.Pwa.Models;
+using BaryoDev.Umbraco.Pwa.Services;
+
 public class EnquiryHandler(IEnquiryStore store) : IPwaFormSubmissionHandler
 {
     public async Task<PwaFormSubmissionResult> SubmitAsync(
@@ -608,13 +611,15 @@ package does not reference Forms.
 ### What the visitor sees
 
 - Saved: "Saved on this device. Not sent yet."
-- Sent: "Your earlier message was sent." It is shown once on a later page load.
+- Sent: "Your earlier message was sent." It is shown once on a later page load, and the item is removed on the next page load that has that form.
 - Not sent: "Your message was not sent." followed by a reason, and the form is filled in again with
   what they typed. The field errors from `Invalid` are listed under it, and your `Rejected` reason is
-  shown as given. Each saved or failed item has a "Discard" button.
+  shown as given, cut to 300 characters. Field errors are capped at 100 fields and 10 messages each, and
+  each message is cut to 300 characters. Each saved or failed item has a "Discard" button.
 - If the device cannot save it: "Could not save this on your device."
 
-The reasons the package itself gives are "It was saved too long ago to be sent.", "This message expired
+The reasons the package itself gives are "It could not be sent." (when the site answers 400, 403 or
+415), "It was saved too long ago to be sent.", "This message expired
 before it could be sent.", "We could not confirm your message arrived. Check before sending it
 again.", "This form can no longer be sent from this device.", "The site could not take it. Please send
 it again." and "The site did not accept it.". The strings are fixed English text and are not
@@ -627,8 +632,10 @@ handler, so a crash between the handler succeeding and the answer being sent can
 can never duplicate one. The claim is released only when the handler returns `Invalid` or `Rejected`.
 
 A failure after the claim is never retried with the same token. If the handler throws, returns
-`null`, takes longer than 30 seconds, or the visitor's connection drops, the endpoint answers `502`,
-the item is marked failed and the visitor is asked to send it again. A retry that might have saved
+`null` or takes longer than 30 seconds, the endpoint answers `502`, the item is marked failed and
+the visitor is asked to send it again. If the visitor's connection drops there is no answer to read:
+the item stays pending with the claim kept, and the next replay shows it as unconfirmed ("We could not
+confirm your message arrived. Check before sending it again."). A retry that might have saved
 twice is worse than a message the visitor knows to resend.
 
 ### Privacy and shared devices
@@ -643,7 +650,7 @@ connection is back, and then only to your own site.
 - **Sent items keep no values.** Once a submission is accepted its values are emptied, and the item
   is removed on the next page load.
 - **Failed items keep their values**, so the form can be filled in again. They go when the visitor
-  discards them, or a day after `MaxAgeHours`.
+  discards them, or a day after `MaxAgeHours`, counted from when they failed or were sent.
 - **A submission not sent within `MaxAgeHours`** is not sent. It is marked failed with its values
   kept, so the visitor learns it was never delivered.
 - **Turning the feature off** deletes the whole queue on the next page load of each device. Until a

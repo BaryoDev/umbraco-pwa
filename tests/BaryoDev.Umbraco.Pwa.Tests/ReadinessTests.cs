@@ -693,7 +693,26 @@ public class ReadinessTests
         }
     }
 
-    private async Task<PwaReadiness> CheckForms(bool enabled, bool withHandler, params string[] formIds)
+    private sealed class ThrowingHandler : IPwaFormSubmissionHandler
+    {
+        public ThrowingHandler() => throw new InvalidOperationException("secret connection string");
+
+        public Task<PwaFormSubmissionResult> SubmitAsync(PwaFormSubmission submission, CancellationToken cancellationToken) =>
+            Task.FromResult(PwaFormSubmissionResult.Accepted());
+    }
+
+    private async Task<PwaReadiness> CheckForms(
+        bool enabled,
+        bool withHandler,
+        params string[] formIds) =>
+        await CheckForms(enabled, withHandler, useScopes: true, formIds);
+
+    private async Task<PwaReadiness> CheckForms(
+        bool enabled,
+        bool withHandler,
+        bool useScopes,
+        string[] formIds,
+        bool throwingHandler = false)
     {
         var options = new PwaOptions
         {
@@ -703,7 +722,8 @@ public class ReadinessTests
         options.FormSync.FormIds = [.. formIds];
 
         var services = new ServiceCollection();
-        if (withHandler) services.AddScoped<IPwaFormSubmissionHandler, CountingHandler>();
+        if (throwingHandler) services.AddScoped<IPwaFormSubmissionHandler, ThrowingHandler>();
+        else if (withHandler) services.AddScoped<IPwaFormSubmissionHandler, CountingHandler>();
         using var provider = services.BuildServiceProvider();
 
         var service = new PwaReadinessService(
@@ -712,7 +732,7 @@ public class ReadinessTests
             _site.Resolve<IWebHostEnvironment>(),
             _site.Resolve<IDocumentUrlService>(),
             new StubPublicAccess(),
-            provider.GetRequiredService<IServiceScopeFactory>());
+            useScopes ? provider.GetRequiredService<IServiceScopeFactory>() : null);
 
         var context = new DefaultHttpContext();
         context.Request.Scheme = "https";
@@ -761,8 +781,48 @@ public class ReadinessTests
         check.Advisory.ShouldBeTrue();
         check.Detail.ShouldContain("2 forms");
         readiness.Installable.ShouldBe(readiness.Checks.Where(c => !c.Advisory).All(c => c.Passed));
-        (CountingHandler.Built - built).ShouldBe(1);
+        CountingHandler.Built.ShouldBe(built);
         CountingHandler.Called.ShouldBe(called);
+    }
+
+    [Fact]
+    public async Task The_forms_sync_check_does_not_throw_when_the_handler_constructor_throws()
+    {
+        var readiness = await CheckForms(true, withHandler: true, useScopes: true, ["contact"], throwingHandler: true);
+        var check = readiness.Checks.Single(c => c.Name == "Forms sync");
+
+        check.Passed.ShouldBeTrue("registration is all it checks, and the handler is never built");
+        check.Detail.ShouldNotContain("secret connection string");
+    }
+
+    [Fact]
+    public async Task The_forms_sync_check_warns_when_there_is_no_scope_factory()
+    {
+        var check = (await CheckForms(true, withHandler: true, useScopes: false, ["contact"]))
+            .Checks.Single(c => c.Name == "Forms sync");
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("No IPwaFormSubmissionHandler is registered");
+    }
+
+    [Fact]
+    public async Task The_forms_sync_check_does_not_count_blank_or_duplicate_form_ids()
+    {
+        var check = (await CheckForms(true, withHandler: true, "contact", "contact", "", "  "))
+            .Checks.Single(c => c.Name == "Forms sync");
+
+        check.Passed.ShouldBeTrue();
+        check.Detail.ShouldContain("1 form is");
+    }
+
+    [Fact]
+    public async Task The_forms_sync_check_does_not_count_form_ids_the_endpoints_refuse()
+    {
+        var check = (await CheckForms(true, withHandler: true, new string('x', 201)))
+            .Checks.Single(c => c.Name == "Forms sync");
+
+        check.Passed.ShouldBeFalse();
+        check.Detail.ShouldContain("FormIds");
     }
 
     private static PwaShareTarget ValidShare() => new()
