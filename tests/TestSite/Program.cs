@@ -78,6 +78,32 @@ if (builder.Configuration["PwaTestHooks"] == "true")
         if (HttpMethods.IsGet(context.Request.Method)) SyncHooks.Count(context.Request.Path.Value ?? string.Empty);
         await next();
     });
+
+    // Lets a test hand out tokens the server will call expired, and answer a replay with a page
+    // that is not the site's own, the way a captive portal does.
+    app.Use(async (context, next) =>
+    {
+        var handler = context.RequestServices.GetService<FakeFormHandler>();
+        var path = context.Request.Path.Value ?? string.Empty;
+
+        if (handler is not null && HttpMethods.IsPost(context.Request.Method)
+            && path.Equals("/umbraco/pwa/api/forms-sync", StringComparison.OrdinalIgnoreCase)
+            && handler.TakeHtmlReply())
+        {
+            await Results.Text("<html><body>Sign in to the network</body></html>", "text/html").ExecuteAsync(context);
+            return;
+        }
+
+        if (handler is not null && HttpMethods.IsGet(context.Request.Method)
+            && path.Equals("/umbraco/pwa/api/forms-sync/token", StringComparison.OrdinalIgnoreCase)
+            && handler.TakeExpiredToken())
+        {
+            await Results.Json(new { token = "expired-token" }).ExecuteAsync(context);
+            return;
+        }
+
+        await next();
+    });
 }
 
 // Which build of the package this site is actually running, so the publish workflow can refuse to
@@ -406,8 +432,32 @@ if (builder.Configuration["PwaTestHooks"] == "true")
           <input type="text" name="email">
           <input type="password" name="password">
           <input type="text" name="memo" autocomplete="off">
+          <input type="text" name="card" autocomplete="cc-number">
+          <input type="text" name="code" autocomplete="one-time-code">
+          <input type="text" name="fresh" autocomplete="new-password">
+          <input type="text" name="current" autocomplete="current-password">
+          <div autocomplete="off"><input type="text" name="nested"></div>
           <button type="submit">Send</button>
         </form></div>
+        <div><form id="buttons" method="post" action="/forms-test/post">
+          <input type="hidden" name="FormId" value="buttons">
+          <input type="text" name="name">
+          <button type="submit" name="intent" value="send">Send</button>
+          <button type="submit" name="intent" value="draft">Draft</button>
+        </form></div>
+        <div><form id="private" method="post" action="/forms-test/post" autocomplete="off">
+          <input type="hidden" name="FormId" value="private">
+          <input type="text" name="name">
+          <button type="submit">Send</button>
+        </form></div>
+        <div><form id="validated" method="post" action="/forms-test/post">
+          <input type="hidden" name="FormId" value="validated">
+          <input type="text" name="name">
+          <button type="submit">Send</button>
+        </form></div>
+        <script>
+          document.getElementById('validated').addEventListener('submit', function (e) { e.preventDefault(); });
+        </script>
         <div><form id="upload" method="post" action="/forms-test/post" enctype="multipart/form-data">
           <input type="hidden" name="FormId" value="upload">
           <input type="text" name="name">
@@ -435,7 +485,19 @@ if (builder.Configuration["PwaTestHooks"] == "true")
         return Results.Ok();
     });
 
-    app.MapPost("/test-hooks/forms/mode", (FakeFormHandler handler, string value) =>
+    app.MapPost("/test-hooks/forms/html-replies", (FakeFormHandler handler, int count) =>
+    {
+        handler.SetHtmlReplies(count);
+        return Results.Ok();
+    });
+
+    app.MapPost("/test-hooks/forms/expired-tokens", (FakeFormHandler handler, int count) =>
+    {
+        handler.SetExpiredTokens(count);
+        return Results.Ok();
+    });
+
+    app.MapPost("/test-hooks/forms/mode",(FakeFormHandler handler, string value) =>
     {
         handler.Mode = value;
         return Results.Ok();
@@ -492,10 +554,33 @@ sealed class FakeFormHandler : IPwaFormSubmissionHandler
 
     public volatile string Mode = "accept";
 
+    private int _htmlReplies;
+    private int _expiredTokens;
+
     public void Reset()
     {
         Calls = new();
         Mode = "accept";
+        Interlocked.Exchange(ref _htmlReplies, 0);
+        Interlocked.Exchange(ref _expiredTokens, 0);
+    }
+
+    public void SetHtmlReplies(int count) => Interlocked.Exchange(ref _htmlReplies, count);
+
+    public void SetExpiredTokens(int count) => Interlocked.Exchange(ref _expiredTokens, count);
+
+    public bool TakeHtmlReply() => Take(ref _htmlReplies);
+
+    public bool TakeExpiredToken() => Take(ref _expiredTokens);
+
+    private static bool Take(ref int counter)
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref counter);
+            if (current <= 0) return false;
+            if (Interlocked.CompareExchange(ref counter, current - 1, current) == current) return true;
+        }
     }
 
     public Task<PwaFormSubmissionResult> SubmitAsync(PwaFormSubmission submission, CancellationToken cancellationToken)

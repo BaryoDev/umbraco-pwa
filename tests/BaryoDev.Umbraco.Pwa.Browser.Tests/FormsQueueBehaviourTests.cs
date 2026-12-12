@@ -53,7 +53,7 @@ public class FormsQueueBehaviourTests
     }
 
     [Fact]
-    public async Task Passwords_autocomplete_off_fields_and_the_page_tokens_are_never_stored()
+    public async Task Passwords_private_autocomplete_fields_and_the_page_tokens_are_never_stored()
     {
         var s = await Open();
 
@@ -65,6 +65,11 @@ public class FormsQueueBehaviourTests
         var raw = items.GetRawText();
         raw.ShouldNotContain("hunter2-secret");
         raw.ShouldNotContain("memo-secret");
+        raw.ShouldNotContain("card-secret");
+        raw.ShouldNotContain("otp-secret");
+        raw.ShouldNotContain("fresh-secret");
+        raw.ShouldNotContain("current-secret");
+        raw.ShouldNotContain("nested-secret");
         raw.ShouldNotContain("antiforgery-secret");
         raw.ShouldNotContain("ufprt-secret");
         items[0].GetProperty("values").EnumerateObject().Select(p => p.Name)
@@ -96,7 +101,7 @@ public class FormsQueueBehaviourTests
         await WaitFor(async () => (await Items(s.Page)).GetArrayLength() == 0);
 
         await s.Page.ReloadAsync();
-        await s.Page.WaitForTimeoutAsync(500);
+        await s.Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
         (await s.Page.Locator("#contact + [role=status]").InnerTextAsync()).ShouldBeEmpty();
         (await CallCount()).ShouldBe(1);
     }
@@ -163,7 +168,7 @@ public class FormsQueueBehaviourTests
 
         await SetMode("accept");
         await s.Page.ReloadAsync();
-        await s.Page.WaitForTimeoutAsync(500);
+        await s.Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
         (await Items(s.Page))[0].GetProperty("state").GetString().ShouldBe("failed");
         (await CallCount()).ShouldBe(1);
     }
@@ -243,13 +248,220 @@ public class FormsQueueBehaviourTests
             "async () => await (await navigator.serviceWorker.ready).sync.getTags()")).SequenceEqual(new[] { Tag }));
     }
 
-    private async Task<Session> Open(bool withoutSyncManager = false)
+    [Fact]
+    public async Task A_200_reply_that_is_not_the_sites_own_json_leaves_the_item_pending_and_a_later_replay_sends_it()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        await Hook("html-replies", 100);
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await DispatchSync(s);
+        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("attempted").GetBoolean());
+        await s.Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
+
+        (await Items(s.Page))[0].GetProperty("state").GetString().ShouldBe("pending");
+        (await CallCount()).ShouldBe(0);
+
+        await Hook("html-replies", 0);
+        await DispatchSync(s);
+        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+        (await CallCount()).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_duplicate_for_an_item_already_attempted_is_failed_as_unconfirmed_with_its_values_kept()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        var original = (await Items(s.Page))[0].Clone();
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await s.Page.EvaluateAsync(
+            """
+            async (item) => {
+              await fetch('/umbraco/pwa/api/forms-sync', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token: item.token, values: item.values })
+              });
+            }
+            """,
+            original);
+        (await CallCount()).ShouldBe(1);
+
+        await PutItem(s.Page, original, new { attempted = true });
+        await DispatchSync(s);
+        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "failed");
+
+        var item = (await Items(s.Page))[0];
+        item.GetProperty("reason").GetString().ShouldBe("We could not confirm your message arrived. Check before sending it again.");
+        item.GetProperty("values").GetProperty("name")[0].GetString().ShouldBe("Ada");
+        (await CallCount()).ShouldBe(1);
+
+        await s.Page.ReloadAsync();
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync("We could not confirm your message arrived");
+        (await s.Page.InputValueAsync("#contact [name=name]")).ShouldBe("Ada");
+    }
+
+    [Fact]
+    public async Task Two_rapid_offline_submits_store_one_item()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await s.Page.FillAsync("#contact [name=name]", "Ada");
+
+        await s.Page.EvaluateAsync("() => { const f = document.getElementById('contact'); f.requestSubmit(); f.requestSubmit(); }");
+
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        await WaitFor(async () => !await s.Page.Locator("#contact button").IsDisabledAsync());
+        (await Items(s.Page)).GetArrayLength().ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_prefetched_token_that_expired_is_replaced_once_and_the_item_is_sent()
+    {
+        var s = await Open(prepare: () => Hook("expired-tokens", 1));
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        (await Items(s.Page))[0].GetProperty("token").GetString().ShouldBe("expired-token");
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await DispatchSync(s);
+
+        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+        (await CallCount()).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_replacement_token_that_is_also_expired_fails_the_item_with_its_values_kept()
+    {
+        var s = await Open(prepare: () => Hook("expired-tokens", 2));
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await DispatchSync(s);
+
+        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "failed");
+        (await Items(s.Page))[0].GetProperty("values").GetProperty("name")[0].GetString().ShouldBe("Ada");
+        (await CallCount()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_form_with_autocomplete_off_posts_normally_offline_and_is_never_queued()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+
+        (await Recorded(s.Page, "private")).ShouldBeFalse();
+
+        (await s.Page.Locator("#private + [role=status]").CountAsync()).ShouldBe(0);
+        (await Items(s.Page)).GetArrayLength().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_submit_a_form_handler_already_cancelled_is_not_queued()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await s.Page.FillAsync("#validated [name=name]", "Invalid");
+        await s.Page.ClickAsync("#validated button");
+
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+
+        var items = await Items(s.Page);
+        items.GetArrayLength().ShouldBe(1);
+        items[0].GetProperty("formId").GetString().ShouldBe("contact");
+        (await s.Page.Locator("#validated + [role=status]").InnerTextAsync()).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task The_submit_button_that_was_clicked_is_the_one_stored()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await s.Page.FillAsync("#buttons [name=name]", "Ada");
+
+        await s.Page.ClickAsync("#buttons button[value=draft]");
+
+        await Expect(s.Page.Locator("#buttons + [role=status]")).ToContainTextAsync(Saved);
+        var intent = (await Items(s.Page))[0].GetProperty("values").GetProperty("intent");
+        intent.GetArrayLength().ShouldBe(1);
+        intent[0].GetString().ShouldBe("draft");
+    }
+
+    [Fact]
+    public async Task Without_Web_Locks_an_item_with_a_live_lease_is_skipped_until_the_lease_is_gone()
+    {
+        var s = await Open(withoutSyncManager: true, withoutLocks: true);
+        (await s.Page.EvaluateAsync<string>("() => typeof navigator.locks")).ShouldBe("undefined");
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        var original = (await Items(s.Page))[0].Clone();
+        var live = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds();
+        await PutItem(s.Page, original, new { leaseUntil = live });
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await s.Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
+        (await CallCount()).ShouldBe(0);
+        (await Items(s.Page))[0].GetProperty("state").GetString().ShouldBe("pending");
+
+        await PutItem(s.Page, original, new { leaseUntil = 0 });
+        await s.Page.EvaluateAsync("() => window.dispatchEvent(new Event('online'))");
+
+        await WaitFor(async () => await CallCount() == 1);
+        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+    }
+
+    [Fact]
+    public async Task A_pending_item_past_the_age_limit_is_failed_and_old_settled_items_are_deleted()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        var original = (await Items(s.Page))[0].Clone();
+        long Ago(int hours) => DateTimeOffset.UtcNow.AddHours(-hours).ToUnixTimeMilliseconds();
+
+        await PutItem(s.Page, original, new { createdAt = Ago(73), token = (string?)null });
+        await PutItem(s.Page, original, new { id = "old-failed", state = "failed", createdAt = Ago(100) });
+        await PutItem(s.Page, original, new { id = "old-sent", state = "sent", createdAt = Ago(100) });
+        await PutItem(s.Page, original, new { id = "recent-failed", state = "failed", createdAt = Ago(80) });
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await s.Page.ReloadAsync();
+
+        await WaitFor(async () => (await Items(s.Page)).GetArrayLength() == 2);
+        var items = (await Items(s.Page)).EnumerateArray().ToDictionary(i => i.GetProperty("id").GetString()!);
+        items.Keys.ShouldContain("recent-failed");
+        var aged = items[original.GetProperty("id").GetString()!];
+        aged.GetProperty("state").GetString().ShouldBe("failed");
+        aged.GetProperty("reason").GetString().ShouldBe("This message expired before it could be sent.");
+        aged.GetProperty("values").GetProperty("name")[0].GetString().ShouldBe("Ada");
+        (await CallCount()).ShouldBe(0);
+    }
+
+    private async Task Hook(string name, int count) =>
+        (await Http.PostAsync($"{_site.BaseUrl}/test-hooks/forms/{name}?count={count}", null)).EnsureSuccessStatusCode();
+
+    private async Task<Session> Open(bool withoutSyncManager = false, bool withoutLocks = false, Func<Task>? prepare = null)
     {
         _site.EnableNetwork();
         await Http.PostAsync(_site.BaseUrl + "/test-hooks/forms/reset", null);
+        if (prepare is not null) await prepare();
 
         var context = await _site.Browser.NewContextAsync(new() { BaseURL = _site.BaseUrl });
         if (withoutSyncManager) await context.AddInitScriptAsync("delete window.SyncManager;");
+        if (withoutLocks) await context.AddInitScriptAsync("Object.defineProperty(Navigator.prototype, 'locks', { value: undefined, configurable: true });");
         var page = await context.NewPageAsync();
         var cdp = await context.NewCDPSessionAsync(page);
 
@@ -271,8 +483,6 @@ public class FormsQueueBehaviourTests
             r => r.Url.Contains("/forms-sync/token"));
         await page.EvaluateAsync("async () => { await navigator.serviceWorker.ready; }");
         await WaitFor(() => Task.FromResult(id is not null));
-        // The token's answer is stored by a promise callback after the response arrives.
-        await page.WaitForTimeoutAsync(300);
 
         return new Session(page, cdp, () => id);
     }
@@ -283,6 +493,11 @@ public class FormsQueueBehaviourTests
         await page.FillAsync("#contact [name=email]", "ada@example.com");
         await page.FillAsync("#contact [name=password]", "hunter2-secret");
         await page.FillAsync("#contact [name=memo]", "memo-secret");
+        await page.FillAsync("#contact [name=card]", "4111-card-secret");
+        await page.FillAsync("#contact [name=code]", "otp-secret");
+        await page.FillAsync("#contact [name=fresh]", "fresh-secret");
+        await page.FillAsync("#contact [name=current]", "current-secret");
+        await page.FillAsync("#contact [name=nested]", "nested-secret");
         await page.ClickAsync("#contact button");
     }
 
@@ -324,10 +539,12 @@ public class FormsQueueBehaviourTests
             })
             """)).Clone();
 
-    private static Task PutItem(IPage page, JsonElement item) =>
+    // Writes the item with some of its fields replaced, to set up a state the page would not reach quickly.
+    private static Task PutItem(IPage page, JsonElement item, object? patch = null) =>
         page.EvaluateAsync(
             """
-            (item) => new Promise((resolve, reject) => {
+            (arg) => new Promise((resolve, reject) => {
+              const item = { ...arg.item, ...arg.patch };
               const open = indexedDB.open('pwa-forms');
               open.onerror = () => reject(open.error);
               open.onsuccess = () => {
@@ -339,7 +556,7 @@ public class FormsQueueBehaviourTests
               };
             })
             """,
-            item);
+            new { item, patch = patch ?? new { } });
 
     private async Task<JsonElement> Calls() =>
         JsonDocument.Parse(await Http.GetStringAsync(_site.BaseUrl + "/test-hooks/forms/calls")).RootElement.Clone();
@@ -378,8 +595,7 @@ public class FormsQueueBehaviourTests
 [Collection(FormsSiteCollection.Name)]
 public class FormsScriptShapeTests
 {
-    private const string ClientBlockStart = "  // Forms queue. Only on eligible forms";
-    private const string ClientBlockEnd = "else fqInit();\n";
+    private const string OffLine = "  if (\"indexedDB\" in window) try { indexedDB.deleteDatabase(\"pwa-forms\") } catch (e) {}\n";
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(1) };
 
@@ -388,33 +604,39 @@ public class FormsScriptShapeTests
     public FormsScriptShapeTests(FormsSiteFixture site) => _site = site;
 
     [Fact]
-    public async Task With_the_queue_off_the_worker_is_the_worker_with_it_on_minus_the_appended_block()
+    public async Task With_the_queue_off_the_worker_carries_no_forms_code_at_all()
     {
-        var on = Normalised(await Get("/sw.js"));
-        var off = Normalised(await Get("/forms-off-sw.js"));
+        var on = await Get("/sw.js");
+        var off = await Get("/forms-off-sw.js");
 
-        on.ShouldStartWith(off);
-        on[off.Length..].ShouldContain("\"pwa-forms\"");
+        on.ShouldContain("\"pwa-forms\"");
         off.ShouldNotContain("pwa-forms");
         off.ShouldNotContain("forms-sync");
         off.ShouldNotContain("indexedDB");
+        off.ShouldNotContain("fqSweep");
     }
 
     [Fact]
-    public async Task With_the_queue_off_the_client_is_the_client_with_it_on_minus_the_forms_block()
+    public async Task With_the_queue_off_the_client_has_only_the_database_delete_line_beyond_the_original_script()
     {
         var on = await Get("/baryodev-pwa.js");
         var off = await Get("/forms-off-client.js");
 
-        var start = on.IndexOf(ClientBlockStart, StringComparison.Ordinal);
-        var end = on.IndexOf(ClientBlockEnd, StringComparison.Ordinal);
-        start.ShouldBeGreaterThan(0);
-        end.ShouldBeGreaterThan(start);
+        // Main's client has the content sync block, then a newline, then the registration. The delete
+        // line is the only thing that sits between them here.
+        var spliced = "  }\n" + OffLine + "  if (\"serviceWorker\" in navigator) {";
+        off.ShouldContain(spliced);
+        off.Split(OffLine).Length.ShouldBe(2);
 
-        on.Remove(start, end + ClientBlockEnd.Length - start).ShouldBe(off);
-        off.ShouldNotContain("pwa-forms");
-        off.ShouldNotContain("forms-sync");
-        off.ShouldNotContain("indexedDB");
+        var rest = off.Replace(OffLine, string.Empty);
+        rest.ShouldContain("  }\n  if (\"serviceWorker\" in navigator) {");
+        rest.ShouldNotContain("pwa-forms");
+        rest.ShouldNotContain("forms-sync");
+        rest.ShouldNotContain("indexedDB");
+        rest.ShouldNotContain("fqInit");
+
+        on.ShouldNotContain(OffLine);
+        on.ShouldContain("var FQ_TAG = \"pwa-forms\";");
     }
 
     [Fact]
@@ -422,7 +644,7 @@ public class FormsScriptShapeTests
     {
         var on = await Get("/baryodev-pwa.js");
 
-        on.ShouldContain("var FQ_FORMS = [\"contact\",\"upload\",\"captcha\"];");
+        on.ShouldContain("var FQ_FORMS = [\"contact\",\"upload\",\"captcha\",\"buttons\",\"private\",\"validated\"];");
         on.ShouldContain("var FQ_MAX_AGE = 259200000;");
         on.ShouldContain("var FQ_TOKEN_URL = BASE + \"/umbraco/pwa/api/forms-sync/token?form=\";");
         on.ShouldContain("var FQ_SUBMIT_URL = BASE + \"/umbraco/pwa/api/forms-sync\";");
@@ -436,9 +658,6 @@ public class FormsScriptShapeTests
         worker.ShouldContain("const FQ_SUBMIT_URL = \"/app/umbraco/pwa/api/forms-sync\";");
         worker.ShouldContain("const FQ_TOKEN_URL = \"/app/umbraco/pwa/api/forms-sync/token?form=\";");
     }
-
-    private static string Normalised(string worker) =>
-        System.Text.RegularExpressions.Regex.Replace(worker, "const SHELL_VERSION = \"[0-9a-f]*\";", "const SHELL_VERSION = \"\";");
 
     private Task<string> Get(string path) => Http.GetStringAsync(_site.BaseUrl + path);
 }
@@ -458,11 +677,14 @@ public class FormsOffByDefaultTests
     [Theory]
     [InlineData("/sw.js")]
     [InlineData("/baryodev-pwa.js")]
-    public async Task Scripts_served_with_the_option_off_contain_no_forms_queue_code(string path)
+    public async Task Scripts_served_with_the_option_off_contain_no_forms_queue_code_beyond_the_database_delete(string path)
     {
-        var script = await Http.GetStringAsync(_site.BaseUrl + path);
+        const string offLine = "  if (\"indexedDB\" in window) try { indexedDB.deleteDatabase(\"pwa-forms\") } catch (e) {}\n";
+        var served = await Http.GetStringAsync(_site.BaseUrl + path);
 
-        script.Length.ShouldBeGreaterThan(1000);
+        served.Length.ShouldBeGreaterThan(1000);
+        (served.Split(offLine).Length - 1).ShouldBe(path == "/baryodev-pwa.js" ? 1 : 0);
+        var script = served.Replace(offLine, string.Empty);
         script.ShouldNotContain("pwa-forms");
         script.ShouldNotContain("forms-sync");
         script.ShouldNotContain("indexedDB");
