@@ -69,6 +69,8 @@ public class PwaComposer : IComposer
 
         builder.Services.AddSingleton<Controllers.PwaChangesRateLimitFilter>();
         builder.Services.AddSingleton<Controllers.PwaChangesSettle>();
+        builder.Services.AddSingleton<Controllers.PwaFormSyncRateLimitFilter>();
+        builder.Services.AddSingleton<PwaFormSyncTokens>();
 
         builder.AddNotificationHandler<ContentPublishedNotification, PwaContentChangeHandler>();
         builder.AddNotificationHandler<ContentUnpublishedNotification, PwaContentChangeHandler>();

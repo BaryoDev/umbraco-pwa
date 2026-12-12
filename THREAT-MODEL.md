@@ -165,6 +165,50 @@ Thin spot: protection applied by means that raise no notification, such as a dir
 is noticed at the next rebuild (a restart or any change to the page), not at once. Only Settings
 section users, who are administrators, can choose the page.
 
+### Forms sync endpoints (off by default)
+
+`GET /umbraco/pwa/api/forms-sync/token?form={id}` and `POST /umbraco/pwa/api/forms-sync`. Both answer
+`404` unless `FormSync:Enabled` is set, and the token endpoint answers `404` for a form id that is
+not in `FormSync:FormIds`. The package registers no handler: the site's own
+`IPwaFormSubmissionHandler` decides how a submission enters its form system, and without one the
+POST answers `501` and claims nothing.
+
+What they accept. The token endpoint takes a form id and returns a sealed token (form id and a
+server generated 128 bit key, protected with ASP.NET Core data protection and time limited) plus the
+key. The POST takes JSON with that token and the values, and only from the same origin (`Origin`, or
+`Sec-Fetch-Site` when there is no `Origin`). The body is read with a bound of 64KB, at most 100
+fields, names up to 200 characters, values up to 20,000 characters and 50 values per field.
+Everything in it is public input for the handler to validate. Both endpoints share one per caller
+rate limit, `FormSync:MaxRequestsPerMinute` (30, zero turns it off).
+
+What the token is not. It does not authenticate a person. Anyone can fetch one, so it bounds replay
+(one use per token, a lifetime, a fixed form) and does not stop a determined script posting to a
+listed form. That is weaker than antiforgery, which a replay from a service worker cannot carry.
+Bot defence stays with the site and its handler. Tokens depend on the data protection key ring, so
+on a load balanced site every node must share it, and a token fails as expired when the ring
+changes.
+
+Claim first. The key is hashed (SHA-256) and claimed before the handler runs, so a crash between
+the handler succeeding and the response being sent can lose a submission but never duplicate one.
+At most once per key; a failure after the claim is not retried with the same token. The key is
+released only when the handler explicitly answers invalid or rejected, which says nothing was saved.
+A handler that throws, returns null or times out (the request ends at 30 seconds even if the handler
+ignores its cancellation token), or a request the client aborts, keeps the claim. The endpoint
+answers `502` and the visitor submits again with a new token.
+
+Replay bound. A token whose submission was answered invalid or rejected can be submitted again
+until it expires, bounded by the rate limit.
+
+Proxies. The origin check compares `Origin` with the request's scheme and host, and the rate limit
+partitions by the remote address. A site behind a TLS-terminating proxy must enable forwarded
+headers (`UseForwardedHeaders`), or every visitor is refused and every visitor shares one address
+and one budget. A refused origin is logged at Information with a fixed message and no visitor data,
+at most once a minute.
+
+What is stored: the key hash and its expiry, nothing else, swept daily. Submitted values are passed
+to the handler and are never logged or written by this package, and neither is the key. A failure
+is logged with the form id and the exception type only.
+
 ## Out of scope
 
 Umbraco's own security. A site owner who has misconfigured public access, or an administrator

@@ -24,6 +24,21 @@ namespace BaryoDev.Umbraco.Pwa.Controllers
         [Microsoft.AspNetCore.Mvc.ServiceFilter(typeof(BaryoDev.Umbraco.Pwa.Controllers.PwaChangesRateLimitFilter))]
         public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Changes(string? since) { }
     }
+    [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+    [Microsoft.AspNetCore.Mvc.ApiController]
+    [Microsoft.AspNetCore.Mvc.Route("umbraco/pwa/api/forms-sync")]
+    public class PwaFormSyncController : Microsoft.AspNetCore.Mvc.ControllerBase
+    {
+        public PwaFormSyncController(System.IServiceProvider services) { }
+        [Microsoft.AspNetCore.Mvc.HttpPost]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(200)]
+        [Microsoft.AspNetCore.Mvc.ServiceFilter(typeof(BaryoDev.Umbraco.Pwa.Controllers.PwaFormSyncRateLimitFilter))]
+        public System.Threading.Tasks.Task<Microsoft.AspNetCore.Mvc.IActionResult> Submit(System.Threading.CancellationToken cancellationToken) { }
+        [Microsoft.AspNetCore.Mvc.HttpGet("token")]
+        [Microsoft.AspNetCore.Mvc.ProducesResponseType(200)]
+        [Microsoft.AspNetCore.Mvc.ServiceFilter(typeof(BaryoDev.Umbraco.Pwa.Controllers.PwaFormSyncRateLimitFilter))]
+        public Microsoft.AspNetCore.Mvc.IActionResult Token(string? form) { }
+    }
     [Asp.Versioning.ApiVersion("1.0")]
     [Microsoft.AspNetCore.Authorization.Authorize(Policy="SectionAccessSettings")]
     [Microsoft.AspNetCore.Mvc.ApiExplorerSettings(GroupName="PWA")]
@@ -117,6 +132,23 @@ namespace BaryoDev.Umbraco.Pwa.Models
         public string Detail { get; set; }
         public string Name { get; set; }
         public bool Passed { get; set; }
+    }
+    public sealed class PwaFormSubmission
+    {
+        public PwaFormSubmission(string formId, System.Collections.Generic.IReadOnlyDictionary<string, string[]> values) { }
+        public string FormId { get; }
+        public System.Collections.Generic.IReadOnlyDictionary<string, string[]> Values { get; }
+    }
+    public sealed class PwaFormSubmissionResult
+    {
+        public System.Collections.Generic.IReadOnlyDictionary<string, string[]>? Errors { get; }
+        public bool IsAccepted { get; }
+        public bool IsInvalid { get; }
+        public bool IsRejected { get; }
+        public string? Reason { get; }
+        public static BaryoDev.Umbraco.Pwa.Models.PwaFormSubmissionResult Accepted() { }
+        public static BaryoDev.Umbraco.Pwa.Models.PwaFormSubmissionResult Invalid(System.Collections.Generic.IReadOnlyDictionary<string, string[]> errors) { }
+        public static BaryoDev.Umbraco.Pwa.Models.PwaFormSubmissionResult Rejected(string reason) { }
     }
     public class PwaIconFileView
     {
@@ -347,6 +379,7 @@ namespace BaryoDev.Umbraco.Pwa
         public bool Enabled { get; set; }
         public System.Collections.Generic.List<string> FormIds { get; set; }
         public int MaxAgeHours { get; set; }
+        public int MaxRequestsPerMinute { get; set; }
         public int TokenLifetimeHours { get; set; }
     }
     public class PwaIcon
@@ -483,6 +516,10 @@ namespace BaryoDev.Umbraco.Pwa.Services
         string Manifest();
         string ServiceWorker();
         string ServiceWorker(string pathBase);
+    }
+    public interface IPwaFormSubmissionHandler
+    {
+        System.Threading.Tasks.Task<BaryoDev.Umbraco.Pwa.Models.PwaFormSubmissionResult> SubmitAsync(BaryoDev.Umbraco.Pwa.Models.PwaFormSubmission submission, System.Threading.CancellationToken cancellationToken);
     }
     public interface IPwaInstallService
     {
