@@ -6,6 +6,10 @@ namespace BaryoDev.Umbraco.Pwa.Browser.Tests;
 /// </summary>
 public class FormsSiteFixture : LiveSiteFixture
 {
+    // The headless shell has no Background Sync ("Background Sync is disabled."); full Chromium
+    // in headless mode has it.
+    protected override string? BrowserChannel => "chromium";
+
     protected override void ConfigureSite(IDictionary<string, string?> environment)
     {
         environment["BaryoDev__Pwa__FormSync__Enabled"] = "true";

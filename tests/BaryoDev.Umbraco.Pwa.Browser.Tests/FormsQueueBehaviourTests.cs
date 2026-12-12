@@ -128,7 +128,8 @@ public class FormsQueueBehaviourTests
 
         var direct = await s.Page.EvaluateAsync<JsonElement>(
             """
-            async (item) => {
+            async (json) => {
+              const item = JSON.parse(json);
               const r = await fetch('/umbraco/pwa/api/forms-sync', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -137,7 +138,7 @@ public class FormsQueueBehaviourTests
               return { status: r.status, body: await r.json() };
             }
             """,
-            original);
+            original.GetRawText());
         direct.GetProperty("status").GetInt32().ShouldBe(200);
         direct.GetProperty("body").GetProperty("status").GetString().ShouldBe("duplicate");
         (await CallCount()).ShouldBe(1);
@@ -303,7 +304,8 @@ public class FormsQueueBehaviourTests
         await s.Page.Context.SetOfflineAsync(false);
         await s.Page.EvaluateAsync(
             """
-            async (item) => {
+            async (json) => {
+              const item = JSON.parse(json);
               await fetch('/umbraco/pwa/api/forms-sync', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -311,7 +313,7 @@ public class FormsQueueBehaviourTests
               });
             }
             """,
-            original);
+            original.GetRawText());
         (await CallCount()).ShouldBe(1);
 
         await PutItem(s.Page, original, new { attempted = true });
@@ -576,7 +578,7 @@ public class FormsQueueBehaviourTests
         page.EvaluateAsync(
             """
             (arg) => new Promise((resolve, reject) => {
-              const item = { ...arg.item, ...arg.patch };
+              const item = { ...JSON.parse(arg.item), ...JSON.parse(arg.patch) };
               const open = indexedDB.open('pwa-forms');
               open.onerror = () => reject(open.error);
               open.onsuccess = () => {
@@ -588,7 +590,7 @@ public class FormsQueueBehaviourTests
               };
             })
             """,
-            new { item, patch = patch ?? new { } });
+            new { item = item.GetRawText(), patch = JsonSerializer.Serialize(patch ?? new { }) });
 
     private async Task<JsonElement> Calls() =>
         JsonDocument.Parse(await Http.GetStringAsync(_site.BaseUrl + "/test-hooks/forms/calls")).RootElement.Clone();

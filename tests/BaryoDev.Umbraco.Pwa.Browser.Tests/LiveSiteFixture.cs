@@ -117,6 +117,7 @@ public class LiveSiteFixture : IAsyncLifetime
         Browser = await _playwright.Chromium.LaunchAsync(new()
         {
             Headless = true,
+            Channel = BrowserChannel,
             // The TLS binding goes direct. Everything else goes through the local proxy, which is
             // what DisableNetwork switches off to take the browser offline. That proxy rewrites
             // plain HTTP requests and implements no CONNECT tunnel, so an HTTPS request through it
@@ -264,6 +265,9 @@ public class LiveSiteFixture : IAsyncLifetime
     }
 
     /// <summary>Lets a derived fixture add configuration for the site it starts.</summary>
+    /// <summary>The Playwright channel to launch, or null for the default headless shell.</summary>
+    protected virtual string? BrowserChannel => null;
+
     protected virtual void ConfigureSite(IDictionary<string, string?> environment)
     {
     }
