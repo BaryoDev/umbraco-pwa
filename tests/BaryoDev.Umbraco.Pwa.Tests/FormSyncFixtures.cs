@@ -49,6 +49,19 @@ public sealed class CapturingLoggerProvider : ILoggerProvider
     }
 }
 
+public sealed class CapturedLogger<T>(CapturingLoggerProvider provider) : ILogger<T>
+{
+    private readonly ILogger _inner = provider.CreateLogger(typeof(T).FullName!);
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+        Func<TState, Exception?, string> formatter) =>
+        _inner.Log(logLevel, eventId, state, exception, formatter);
+}
+
 /// <summary>
 /// A real Umbraco with forms sync on for the form "contact", the request limit off, a log capture,
 /// and a handler slot the tests fill or leave empty.
@@ -79,6 +92,9 @@ public class FormSyncFixture : UmbracoSiteFixture
         builder.ConfigureServices(services =>
         {
             services.AddSingleton<ILoggerProvider>(Logs);
+            // Umbraco's Serilog factory ignores added providers, so the controller's logger is replaced.
+            services.AddSingleton<ILogger<BaryoDev.Umbraco.Pwa.Controllers.PwaFormSyncController>>(
+                new CapturedLogger<BaryoDev.Umbraco.Pwa.Controllers.PwaFormSyncController>(Logs));
             services.AddTransient<IPwaFormSubmissionHandler>(_ => Handler!);
         });
     }
