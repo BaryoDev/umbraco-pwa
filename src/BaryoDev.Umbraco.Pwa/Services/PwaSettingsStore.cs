@@ -263,7 +263,8 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
     private readonly IHostApplicationLifetime? _lifetime;
     private readonly ILogger<PwaSettingsOverlay>? _logger;
     private int _retryPending;
-    private int _iconRetried;
+    private readonly object _iconRetryLock = new();
+    private Guid? _iconRetriedKey;
     private Timer? _retryTimer;
     private Task _secretWork = Task.CompletedTask;
 
@@ -320,6 +321,7 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
         if (key is not { } mediaKey)
         {
+            lock (_iconRetryLock) _iconRetriedKey = null;
             _iconsWatch?.Watch(null);
             return;
         }
@@ -327,15 +329,26 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         var found = _icons.Resolve(mediaKey);
         _iconsWatch?.Watch(mediaKey, found.PathIds);
 
-        // One more try for a lookup that threw, never a loop: a second failure in a row waits.
-        if (found.Transient)
+        // One more try for a lookup that threw, never a loop: a second failure in a row for the
+        // same key waits. Choosing another key starts over.
+        bool retry = false;
+        lock (_iconRetryLock)
         {
-            if (Interlocked.CompareExchange(ref _iconRetried, 1, 0) == 0) ScheduleRetry();
+            if (found.Transient)
+            {
+                if (_iconRetriedKey != mediaKey)
+                {
+                    _iconRetriedKey = mediaKey;
+                    retry = true;
+                }
+            }
+            else
+            {
+                _iconRetriedKey = null;
+            }
         }
-        else
-        {
-            Volatile.Write(ref _iconRetried, 0);
-        }
+
+        if (retry) ScheduleRetry();
 
         if (!found.Ok) return;
 

@@ -71,6 +71,9 @@ internal sealed class PwaIconResolver : IPwaIconResolver
     private readonly TimeProvider _time;
     private readonly ConcurrentDictionary<Guid, (PwaMediaIcons Icons, DateTimeOffset Expires)> _cache = new();
 
+    private readonly object _cacheLock = new();
+    private long _generation;
+
     /// <summary>How long an answer is kept, so a server that missed a notification catches up.</summary>
     internal static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
 
@@ -91,8 +94,18 @@ internal sealed class PwaIconResolver : IPwaIconResolver
         var now = _time.GetUtcNow();
         if (_cache.TryGetValue(mediaKey, out var cached) && cached.Expires > now) return cached.Icons;
 
+        long generation;
+        lock (_cacheLock) generation = _generation;
+
         var result = Check(mediaKey);
-        if (!result.Transient) _cache[mediaKey] = (result, now + Lifetime);
+        if (!result.Transient)
+        {
+            lock (_cacheLock)
+            {
+                if (_generation == generation) _cache[mediaKey] = (result, now + Lifetime);
+            }
+        }
+
         return result;
     }
 
@@ -150,7 +163,14 @@ internal sealed class PwaIconResolver : IPwaIconResolver
         }
     }
 
-    public void Forget() => _cache.Clear();
+    public void Forget()
+    {
+        lock (_cacheLock)
+        {
+            _generation++;
+            _cache.Clear();
+        }
+    }
 
     // The options are only ever set through the members that exist on every supported Umbraco.
     private static string? Build(IImageUrlGenerator generator, string mediaUrl, int size, string stamp)

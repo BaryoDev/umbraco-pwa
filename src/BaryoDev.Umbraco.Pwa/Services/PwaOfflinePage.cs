@@ -143,6 +143,7 @@ internal sealed class PwaOptionsRebuilder
     private IDisposable? _timer;
     private bool _stopping;
     private Action? _beforeAgain;
+    private long _beforeGeneration;
 
     public PwaOptionsRebuilder(
         PwaOptionsChangeTokenSource changeToken,
@@ -177,9 +178,8 @@ internal sealed class PwaOptionsRebuilder
 
     public void RebuildNowAndAgain(Action? beforeAgain = null)
     {
-        if (beforeAgain is not null) Volatile.Write(ref _beforeAgain, beforeAgain);
         Rebuild();
-        Schedule(unsettle: true);
+        Schedule(unsettle: true, beforeAgain);
     }
 
     /// <summary>One rebuild shortly from now, without the immediate one.</summary>
@@ -199,7 +199,7 @@ internal sealed class PwaOptionsRebuilder
 
     // Each call replaces the pending timer, so a callback already on its way can tell it is not the
     // newest and leaves both the timer and the settled flag alone.
-    private void Schedule(bool unsettle)
+    private void Schedule(bool unsettle, Action? beforeAgain = null)
     {
         try
         {
@@ -211,6 +211,15 @@ internal sealed class PwaOptionsRebuilder
                 _timer?.Dispose();
                 _timer = null;
                 var generation = ++_generation;
+
+                // The replaced timer's callback moves to the new generation, so none is lost.
+                if (beforeAgain is not null)
+                {
+                    var earlier = _beforeAgain;
+                    _beforeAgain = earlier is null ? beforeAgain : () => { earlier(); beforeAgain(); };
+                }
+
+                _beforeGeneration = generation;
 
                 AsyncFlowControl? suppressed = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.SuppressFlow();
                 try
@@ -231,10 +240,13 @@ internal sealed class PwaOptionsRebuilder
 
     private void OnTimer(long generation)
     {
+        Action? before = null;
         lock (_gate)
         {
             if (_stopping || generation != _generation) return;
 
+            if (_beforeGeneration == generation) before = _beforeAgain;
+            _beforeAgain = null;
             _timer?.Dispose();
             _timer = null;
             Volatile.Write(ref _settled, 1);
@@ -242,7 +254,7 @@ internal sealed class PwaOptionsRebuilder
 
         try
         {
-            Interlocked.Exchange(ref _beforeAgain, null)?.Invoke();
+            before?.Invoke();
         }
         catch (Exception ex)
         {

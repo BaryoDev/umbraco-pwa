@@ -639,7 +639,10 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
             // The image pipeline's icon URLs carry a query string, and media file names arrive
             // percent-encoded. Neither is part of the file's name on disk.
             var path = src.Split('?', '#')[0];
-            var relative = Uri.UnescapeDataString(path.StartsWith('/') ? path[1..] : path);
+            // An encoded slash stays encoded, as ASP.NET Core serves it, so it names no folder.
+            var relative = string.Join("%2F",
+                System.Text.RegularExpressions.Regex.Split(path.StartsWith('/') ? path[1..] : path, "%2f", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                    .Select(Uri.UnescapeDataString));
             var file = _environment.WebRootFileProvider.GetFileInfo(relative);
 
             return file.Exists
