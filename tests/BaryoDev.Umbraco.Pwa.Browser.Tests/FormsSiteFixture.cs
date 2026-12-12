@@ -1,0 +1,24 @@
+namespace BaryoDev.Umbraco.Pwa.Browser.Tests;
+
+/// <summary>
+/// The same live site with the forms queue switched on. A second site rather than a change to the
+/// shared one, so every other browser test keeps running against the scripts it always has.
+/// </summary>
+public class FormsSiteFixture : LiveSiteFixture
+{
+    protected override void ConfigureSite(IDictionary<string, string?> environment)
+    {
+        environment["BaryoDev__Pwa__FormSync__Enabled"] = "true";
+        environment["BaryoDev__Pwa__FormSync__FormIds__0"] = "contact";
+        environment["BaryoDev__Pwa__FormSync__FormIds__1"] = "upload";
+        environment["BaryoDev__Pwa__FormSync__FormIds__2"] = "captcha";
+        // Every test shares one address, so the default budget would run out mid-suite.
+        environment["BaryoDev__Pwa__FormSync__MaxRequestsPerMinute"] = "0";
+    }
+}
+
+[CollectionDefinition(Name)]
+public class FormsSiteCollection : ICollectionFixture<FormsSiteFixture>
+{
+    public const string Name = "forms-site";
+}

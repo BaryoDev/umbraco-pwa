@@ -247,6 +247,7 @@ public class LiveSiteFixture : IAsyncLifetime
         env["PwaTestHooks"] = "true";
         // Maps the hooks that create a content node and choose it as the offline page.
         env["PwaTestSite__OfflineHooks"] = "true";
+        ConfigureSite(env);
 
         var process = Process.Start(start)
             ?? throw new InvalidOperationException("Could not start the test site.");
@@ -260,6 +261,11 @@ public class LiveSiteFixture : IAsyncLifetime
         process.BeginErrorReadLine();
 
         return process;
+    }
+
+    /// <summary>Lets a derived fixture add configuration for the site it starts.</summary>
+    protected virtual void ConfigureSite(IDictionary<string, string?> environment)
+    {
     }
 
     /// <summary>Umbraco cold-boots and runs its migrations, which is slow on a CI agent.</summary>

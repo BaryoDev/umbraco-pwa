@@ -735,6 +735,13 @@ self.addEventListener("fetch", (event) => {
 
         if (sync.Enabled) text += ContentSyncWorker(Under("/umbraco/pwa/api/changes"), Math.Clamp(sync.MaxPages, 1, 50));
 
+        // Appended only with FormSync on, so a worker without it is byte for byte what it was and
+        // never opens the forms database.
+        if (_options.CurrentValue.FormSync.Enabled)
+        {
+            text += FormsWorker(Under(FormsSyncPath), FormsMaxAgeMs(_options.CurrentValue.FormSync));
+        }
+
         // The hash covers every byte of the worker except the value being computed, so any change
         // to the generated text, including configuration baked into it, gives a new version.
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant()[..10];
@@ -1033,6 +1040,403 @@ async function precacheFallbackAssets(copy) {
 
 """;
 
+    private const string FormsSyncPath = "/umbraco/pwa/api/forms-sync";
+
+    private static string FormsMaxAgeMs(PwaFormSyncOptions sync) =>
+        ((long)PwaFormSyncLimits.MaxAge(sync).TotalMilliseconds).ToString(CultureInfo.InvariantCulture);
+
+    private static string FormsWorker(string submitUrl, string maxAgeMs) => $$"""
+
+
+// Forms queue. A one-off sync replays what visitors saved while offline. Items live in IndexedDB on
+// the device and nothing is sent anywhere until the visitor is back online.
+const FQ_MAX_AGE = {{maxAgeMs}};
+const FQ_TOKEN_URL = {{J(submitUrl + "/token?form=")}};
+const FQ_SUBMIT_URL = {{J(submitUrl)}};
+{{FormsCore}}
+self.addEventListener("sync", (event) => {
+  if (event.tag === FQ_TAG) event.waitUntil(fqReplay());
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(fqSweep().catch(() => {}));
+});
+""";
+
+    private static string FormsClient(PwaFormSyncOptions sync)
+    {
+        var ids = sync.FormIds
+            .Where(i => !string.IsNullOrWhiteSpace(i) && i.Length <= 200)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        return $$"""
+  // Forms queue. Only on eligible forms, and only when the browser reports no connection at submit
+  // time. The saved values stay on this device until the site accepts or refuses them.
+  var FQ_FORMS = {{JsonSerializer.Serialize(ids)}};
+  var FQ_MAX_AGE = {{FormsMaxAgeMs(sync)}};
+  var FQ_TOKEN_URL = BASE + "{{FormsSyncPath}}/token?form=";
+  var FQ_SUBMIT_URL = BASE + "{{FormsSyncPath}}";
+{{FormsCore}}{{FormsPage}}
+""";
+    }
+
+    // Shared by the worker and the page. The page runs it when the browser has no SyncManager, so it
+    // uses only what both have: indexedDB, fetch and promises.
+    private const string FormsCore = """
+var FQ_TAG = "pwa-forms";
+var FQ_DB = "pwa-forms";
+var FQ_STORE = "items";
+var FQ_REASON = {
+  expired: "It was saved too long ago to be sent.",
+  gone: "This form can no longer be sent from this device.",
+  failed: "The site could not take it. Please send it again.",
+  rejected: "The site did not accept it.",
+  other: "It could not be sent."
+};
+
+function fqOpen() {
+  return new Promise(function (resolve, reject) {
+    var req = indexedDB.open(FQ_DB, 1);
+    req.onupgradeneeded = function () { req.result.createObjectStore(FQ_STORE, { keyPath: "id" }); };
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error); };
+    req.onblocked = function () { reject(new Error("blocked")); };
+  });
+}
+
+function fqRun(mode, work) {
+  return fqOpen().then(function (db) {
+    return new Promise(function (resolve, reject) {
+      var tx = db.transaction(FQ_STORE, mode);
+      var req = work(tx.objectStore(FQ_STORE));
+      tx.oncomplete = function () { db.close(); resolve(req.result); };
+      tx.onabort = tx.onerror = function () { db.close(); reject(tx.error); };
+    });
+  });
+}
+
+function fqAll() {
+  return fqRun("readonly", function (s) { return s.getAll(); }).then(function (list) { return list || []; });
+}
+
+function fqPut(item) {
+  return fqRun("readwrite", function (s) { return s.put(item); });
+}
+
+function fqDelete(id) {
+  return fqRun("readwrite", function (s) { return s.delete(id); });
+}
+
+// Anything older than the configured age is deleted, whatever its state.
+function fqSweep() {
+  var cutoff = Date.now() - FQ_MAX_AGE;
+  return fqAll().then(function (items) {
+    return Promise.all(items.filter(function (i) { return !(i.createdAt > cutoff); }).map(function (i) { return fqDelete(i.id); }));
+  });
+}
+
+// One replay at a time across the worker and every open page. Without this, a second run could
+// meet the "duplicate" answer for an item the first run had just lost to a 502 and call it sent.
+function fqLocked(job) {
+  if (typeof navigator !== "undefined" && navigator.locks && navigator.locks.request) {
+    return navigator.locks.request("pwa-forms-replay", job);
+  }
+  return job();
+}
+
+// A sent item keeps nothing the visitor typed. A failed one keeps its values so the form can be filled in again.
+function fqMark(item, state, reason, errors) {
+  item.state = state;
+  item.token = null;
+  if (state === "sent") item.values = {};
+  if (reason) item.reason = reason;
+  if (errors) item.errors = errors;
+  return fqPut(item);
+}
+
+// Resolves a token, or null when the form is no longer listed. Rejects on anything worth retrying.
+function fqFetchToken(formId) {
+  return fetch(FQ_TOKEN_URL + encodeURIComponent(formId), { credentials: "same-origin", cache: "no-store" }).then(function (r) {
+    if (r.status === 404) return null;
+    if (r.status !== 200) throw new Error("token " + r.status);
+    return r.json().then(function (b) {
+      if (!b || typeof b.token !== "string") throw new Error("token body");
+      return b.token;
+    });
+  });
+}
+
+// 429 and 5xx other than 502 throw, which stops the run and leaves the item pending. A 502 means the
+// server claimed the token before the handler failed, so the same token is never sent again.
+function fqSettle(item, status, body) {
+  if (status === 200) return fqMark(item, "sent");
+  if (status === 422) {
+    if (body.status === "invalid" && body.errors && typeof body.errors === "object") return fqMark(item, "failed", "", body.errors);
+    return fqMark(item, "failed", typeof body.reason === "string" && body.reason ? body.reason : FQ_REASON.rejected);
+  }
+  if (status === 400 && body.status === "expired") return fqMark(item, "failed", FQ_REASON.expired);
+  if (status === 404) return fqMark(item, "failed", FQ_REASON.gone);
+  if (status === 502) return fqMark(item, "failed", FQ_REASON.failed);
+  if (status === 400 || status === 403 || status === 415) return fqMark(item, "failed", FQ_REASON.other);
+  throw new Error("retry later");
+}
+
+// A token fetched here is written to the item before the post, so a crash between the two cannot
+// leave a claimed token that the item does not know about.
+function fqSend(item) {
+  var ready = item.token ? Promise.resolve(true) : fqFetchToken(item.formId).then(function (token) {
+    if (!token) return false;
+    item.token = token;
+    return fqPut(item).then(function () { return true; });
+  });
+  return ready.then(function (ok) {
+    if (!ok) return fqMark(item, "failed", FQ_REASON.gone);
+    return fetch(FQ_SUBMIT_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+      body: JSON.stringify({ token: item.token, values: item.values })
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (body) {
+        return fqSettle(item, r.status, body || {});
+      });
+    });
+  });
+}
+
+// Oldest first. A rejection stops the run so the browser retries it later.
+function fqReplay() {
+  return fqLocked(function () {
+    return fqAll().then(function (items) {
+      var pending = items.filter(function (i) { return i.state === "pending"; })
+        .sort(function (a, b) { return a.createdAt - b.createdAt; });
+      return pending.reduce(function (chain, item) {
+        return chain.then(function () { return fqSend(item); });
+      }, Promise.resolve());
+    });
+  });
+}
+
+""";
+
+    private const string FormsPage = """
+var fqSync = typeof SyncManager !== "undefined" && "serviceWorker" in navigator;
+var fqTokens = {};
+var fqPrefilled = {};
+var fqForms = [];
+
+function fqNothing() {}
+
+function fqIdOf(form) {
+  var input = form.querySelector('input[name="FormId"]');
+  return input ? input.value : "";
+}
+
+// Anything this cannot replay faithfully is never touched: uploads, captchas and multi-step forms.
+function fqEligible(form) {
+  if (FQ_FORMS.indexOf(fqIdOf(form)) < 0) return false;
+  if (form.querySelector('input[type="file"], [data-sitekey], .g-recaptcha, .h-captcha, input[name*="captcha" i], input[name="PreviousClicked"]')) return false;
+  var steps = form.querySelectorAll('input[name="FormStep"]');
+  for (var i = 0; i < steps.length; i++) {
+    if (steps[i].value !== "0") return false;
+  }
+  return true;
+}
+
+function fqId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
+// Passwords, autocomplete="off" fields and the page's own tokens are never stored.
+function fqValues(form) {
+  var skip = Object.create(null);
+  Array.prototype.forEach.call(form.elements, function (el) {
+    if (el.name && (el.type === "password" || (el.getAttribute("autocomplete") || "").toLowerCase() === "off")) skip[el.name] = true;
+  });
+  var values = {};
+  new FormData(form).forEach(function (v, name) {
+    if (typeof v !== "string" || skip[name] || name.indexOf("__") === 0 || name === "ufprt") return;
+    if (!Object.prototype.hasOwnProperty.call(values, name)) values[name] = [];
+    values[name].push(v);
+  });
+  return values;
+}
+
+function fqPrefill(form, values) {
+  Array.prototype.forEach.call(form.elements, function (el) {
+    if (!el.name || !Object.prototype.hasOwnProperty.call(values, el.name) || !Array.isArray(values[el.name])) return;
+    var list = values[el.name];
+    var type = (el.type || "").toLowerCase();
+    if (el.tagName === "SELECT") {
+      Array.prototype.forEach.call(el.options, function (o) { o.selected = list.indexOf(o.value) >= 0; });
+    } else if (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") {
+      return;
+    } else if (type === "checkbox" || type === "radio") {
+      el.checked = list.indexOf(el.value) >= 0;
+    } else if (["hidden", "password", "file", "submit", "button", "reset", "image"].indexOf(type) < 0) {
+      el.value = list.length ? String(list[0]) : "";
+    }
+  });
+}
+
+function fqLine(parent, tag, text) {
+  var el = document.createElement(tag);
+  el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+
+function fqNote(form, text) {
+  var notes = form.bdFqNotes || (form.bdFqNotes = []);
+  if (notes.indexOf(text) < 0) notes.push(text);
+}
+
+// Text only ever goes in through textContent: names, messages and reasons are not trusted.
+function fqRender(form, items) {
+  var el = form.bdFqStatus;
+  while (el.firstChild) el.removeChild(el.firstChild);
+  (form.bdFqNotes || []).forEach(function (text) { fqLine(el, "p", text); });
+
+  var id = fqIdOf(form);
+  items.filter(function (i) { return i.formId === id && (i.state === "pending" || i.state === "failed"); })
+    .sort(function (a, b) { return a.createdAt - b.createdAt; })
+    .forEach(function (item) {
+      var box = document.createElement("div");
+      if (item.state === "pending") {
+        fqLine(box, "p", "Saved on this device. Not sent yet.");
+      } else {
+        fqLine(box, "p", "Your message was not sent.");
+        if (item.reason) fqLine(box, "p", String(item.reason));
+        if (item.errors && typeof item.errors === "object") {
+          var list = document.createElement("ul");
+          Object.keys(item.errors).forEach(function (name) {
+            var messages = Array.isArray(item.errors[name]) ? item.errors[name] : [];
+            messages.forEach(function (m) { fqLine(list, "li", name ? name + ": " + String(m) : String(m)); });
+          });
+          if (list.firstChild) box.appendChild(list);
+        }
+      }
+      var discard = fqLine(box, "button", "Discard");
+      discard.type = "button";
+      discard.addEventListener("click", function () {
+        fqDelete(item.id).catch(fqNothing).then(fqRefresh);
+      });
+      el.appendChild(box);
+    });
+}
+
+function fqRefresh() {
+  return fqAll().then(function (items) {
+    fqForms.forEach(function (form) { fqRender(form, items); });
+  }).catch(fqNothing);
+}
+
+function fqRegisterSync() {
+  if (!fqSync) return;
+  navigator.serviceWorker.ready.then(function (reg) {
+    if (!reg || !reg.sync) throw new Error("no sync");
+    return reg.sync.register(FQ_TAG);
+  }).catch(function () { fqSync = false; });
+}
+
+// Sweeps old items, then reports what the worker or an earlier replay settled: a sent item is
+// announced once and deleted, a failed one is shown and its form filled in again.
+function fqLoad() {
+  return fqSweep().then(fqAll).then(function (items) {
+    var jobs = [];
+    items.sort(function (a, b) { return a.createdAt - b.createdAt; }).forEach(function (item) {
+      var forms = fqForms.filter(function (f) { return fqIdOf(f) === item.formId; });
+      if (!forms.length) return;
+      if (item.state === "sent") {
+        forms.forEach(function (f) { fqNote(f, "Your earlier message was sent."); });
+        jobs.push(fqDelete(item.id));
+      } else if (item.state === "failed" && !fqPrefilled[item.id]) {
+        fqPrefilled[item.id] = true;
+        forms.forEach(function (f) { fqPrefill(f, item.values || {}); });
+      }
+    });
+    if (fqSync && items.some(function (i) { return i.state === "pending"; })) fqRegisterSync();
+    return Promise.all(jobs);
+  }).then(fqRefresh, fqNothing);
+}
+
+// Without SyncManager (Safari, Firefox) the page does what the worker would have done.
+function fqPageReplay() {
+  if (fqSync || navigator.onLine === false) return Promise.resolve();
+  return fqReplay().catch(fqNothing).then(fqLoad);
+}
+
+// One token per form while the page is online. It is used for at most one queued item, then dropped.
+function fqPrefetch() {
+  if (navigator.onLine === false) return;
+  var seen = {};
+  fqForms.forEach(function (form) {
+    var id = fqIdOf(form);
+    if (seen[id] || fqTokens[id]) return;
+    seen[id] = true;
+    fqFetchToken(id).then(function (token) { if (token) fqTokens[id] = token; }).catch(fqNothing);
+  });
+}
+
+function fqDropFailed(formId) {
+  return fqAll().then(function (items) {
+    return Promise.all(items.filter(function (i) { return i.formId === formId && i.state === "failed"; })
+      .map(function (i) { return fqDelete(i.id); }));
+  });
+}
+
+function fqQueue(form) {
+  var formId = fqIdOf(form);
+  var item = { id: fqId(), formId: formId, values: fqValues(form), token: fqTokens[formId] || null, createdAt: Date.now(), state: "pending" };
+  fqTokens[formId] = null;
+  return fqPut(item).then(function () {
+    form.reset();
+    fqRegisterSync();
+    return fqDropFailed(formId).catch(fqNothing);
+  }, function () {
+    fqNote(form, "Could not save this on your device.");
+  }).then(fqRefresh);
+}
+
+function fqSubmit(form, e) {
+  if (e.defaultPrevented || !fqEligible(form)) return;
+  // Online, the form posts as it always did. Only an earlier failed copy is dropped.
+  if (navigator.onLine !== false) {
+    fqDropFailed(fqIdOf(form)).catch(fqNothing);
+    return;
+  }
+  e.preventDefault();
+  fqQueue(form);
+}
+
+function fqInit() {
+  if (typeof indexedDB === "undefined" || typeof Promise === "undefined") return;
+  fqForms = Array.prototype.filter.call(document.forms, fqEligible);
+  fqForms.forEach(function (form) {
+    var status = document.createElement("div");
+    status.setAttribute("role", "status");
+    form.bdFqStatus = status;
+    form.parentNode.insertBefore(status, form.nextSibling);
+    form.addEventListener("submit", function (e) { fqSubmit(form, e); });
+  });
+  window.addEventListener("online", function () {
+    fqPrefetch();
+    fqPageReplay();
+  });
+  fqLoad().then(function () {
+    fqPrefetch();
+    return fqPageReplay();
+  });
+}
+
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", fqInit);
+else fqInit();
+
+""";
+
     /// <summary>The periodic sync tag the worker listens for and the client registers.</summary>
     internal const string ContentSyncTag = "baryodev-pwa-content";
 
@@ -1128,6 +1532,8 @@ async function precacheFallbackAssets(copy) {
     }).catch(function () {});
   }
 """;
+
+        var forms = o.FormSync.Enabled ? FormsClient(o.FormSync) : string.Empty;
 
         return $$"""
 // Generated by BaryoDev.Umbraco.Pwa. Registers the service worker and reports install status.
@@ -1401,7 +1807,7 @@ async function precacheFallbackAssets(copy) {
   }
 
 {{contentSync}}
-  if ("serviceWorker" in navigator) {
+{{forms}}  if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       // Scope stated explicitly. A worker controls only URLs at or below its own location, so on a
       // prefixed site the default scope would already be right, but saying it makes the intent
