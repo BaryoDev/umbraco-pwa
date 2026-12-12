@@ -1151,10 +1151,11 @@ function fqSweep() {
             i.state = "failed";
             i.token = null;
             i.leaseUntil = 0;
-            i.reason = FQ_REASON.aged;
+            i.reason = i.attempted ? FQ_REASON.unconfirmed : FQ_REASON.aged;
+            i.settledAt = Date.now();
             s.put(i);
           }
-        } else if (!(i.createdAt > purge)) {
+        } else if (!((i.settledAt || i.createdAt) > purge)) {
           s.delete(i.id);
         }
       });
@@ -1203,6 +1204,7 @@ function fqMark(item, state, reason, errors) {
   item.state = state;
   item.token = null;
   item.leaseUntil = 0;
+  item.settledAt = Date.now();
   if (state === "sent") item.values = {};
   if (reason) item.reason = reason;
   if (errors) item.errors = errors;
@@ -1270,7 +1272,7 @@ function fqPost(item, held, wasAttempted, replaced) {
         var body = parsed && typeof parsed === "object" ? parsed : {};
         if (r.status === 400 && body.status === "expired" && held && !wasAttempted && !replaced) {
           item.token = null;
-          return fqPost(item, false, wasAttempted, true);
+          return fqPut(item).then(function () { return fqPost(item, false, wasAttempted, true); });
         }
         return fqSettle(item, r.status, body, wasAttempted);
       });
@@ -1486,7 +1488,7 @@ function fqPrefetch() {
 
 function fqDropFailed(formId) {
   return fqAll().then(function (items) {
-    return Promise.all(items.filter(function (i) { return i.formId === formId && i.state === "failed"; })
+    return Promise.all(items.filter(function (i) { return i.formId === formId && i.state === "failed" && fqPrefilled[i.id]; })
       .map(function (i) { return fqDelete(i.id); }));
   });
 }
@@ -1526,7 +1528,11 @@ function fqSubmit(form, e) {
 }
 
 function fqInit() {
-  if (typeof indexedDB === "undefined" || typeof Promise === "undefined") return;
+  try {
+    if (typeof indexedDB === "undefined" || !indexedDB || typeof Promise === "undefined") return;
+  } catch (e) {
+    return;
+  }
   fqForms = Array.prototype.filter.call(document.forms, fqEligible);
   fqForms.forEach(function (form) {
     var status = document.createElement("div");

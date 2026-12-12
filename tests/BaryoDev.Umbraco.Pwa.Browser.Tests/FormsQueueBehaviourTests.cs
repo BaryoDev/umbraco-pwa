@@ -475,6 +475,12 @@ public class FormsQueueBehaviourTests
         aged.GetProperty("reason").GetString().ShouldBe("This message expired before it could be sent.");
         aged.GetProperty("values").GetProperty("name")[0].GetString().ShouldBe("Ada");
         (await CallCount()).ShouldBe(0);
+
+        // Kept from when it failed, not from when it was written, so the next sweep leaves it for the visitor.
+        await s.Page.ReloadAsync();
+        await s.Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
+        (await Items(s.Page)).EnumerateArray().Select(i => i.GetProperty("id").GetString())
+            .ShouldContain(original.GetProperty("id").GetString());
     }
 
     private async Task Hook(string name, int count) =>
