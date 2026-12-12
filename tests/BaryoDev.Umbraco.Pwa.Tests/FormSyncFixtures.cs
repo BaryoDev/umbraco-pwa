@@ -79,7 +79,7 @@ public class FormSyncFixture : UmbracoSiteFixture
         builder.ConfigureServices(services =>
         {
             services.AddSingleton<ILoggerProvider>(Logs);
-            services.AddSingleton<IPwaFormSubmissionHandler>(_ => Handler!);
+            services.AddTransient<IPwaFormSubmissionHandler>(_ => Handler!);
         });
     }
 
