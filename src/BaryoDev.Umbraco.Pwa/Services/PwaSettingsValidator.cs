@@ -19,12 +19,34 @@ internal sealed class PwaSettingsValidator
         IOptionsMonitor<PwaOptions> current,
         PwaConfiguredManifest configured,
         PwaReadinessService readiness,
-        IPwaOfflinePageResolver? offlinePages = null)
+        IPwaOfflinePageResolver? offlinePages = null,
+        IPwaIconResolver? icons = null)
     {
         _current = current;
         _configured = configured;
         _readiness = readiness;
         _offlinePages = offlinePages;
+        _icons = icons;
+    }
+
+    private readonly IPwaIconResolver? _icons;
+
+    /// <summary>
+    /// The chosen image must exist, not be in the recycle bin, have a raster file and an address from
+    /// the image pipeline. Null when no key is given or the image can be used.
+    /// </summary>
+    public PwaSettingsError? IconsError(Guid? key)
+    {
+        if (key is not { } mediaKey) return null;
+
+        var result = _icons?.Check(mediaKey);
+        if (result is { Ok: true }) return null;
+
+        return new PwaSettingsError
+        {
+            Field = "icons",
+            Message = result?.Problem ?? "Icons from an image are not available on this site.",
+        };
     }
 
     /// <summary>
