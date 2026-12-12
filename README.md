@@ -264,6 +264,36 @@ the page's key.
   page or a page above it is noticed when it is saved, and the options are checked again every time
   they rebuild.
 
+### Icons from one image
+
+Choose one image from the media library and the manifest lists two icons made from it, followed by
+any icon you configured with a `Purpose` containing `maskable`.
+
+- **What is produced.** A 192 by 192 and a 512 by 512 PNG (purpose `any`) for the manifest, and a
+  180 by 180 PNG for the Apple touch icon. The image should be square and at least 512 by 512. It is
+  fitted with padding, never cropped.
+- **Nothing is written to disk.** The sizes are URLs of Umbraco's own image pipeline, so it does the
+  resizing on request and keeps its own cache. The URLs carry a short value taken from the media
+  item's last save date, so saving the image again gives browsers a new URL.
+- **Accepted files.** PNG, JPG, JPEG, WEBP or GIF. An SVG is refused with a message to export a PNG.
+  An item that is missing, in the recycle bin or without a file is refused too, and the error names
+  `icons`.
+- **No maskable icon is made.** To get one, make your own image and list it in configuration with
+  `"Purpose": "maskable"`. It is kept after the two generated icons. Splash screens are not
+  generated either.
+- **When the image goes away** the configured icons apply as before. The settings screen shows why.
+- **Apple touch icon.** The package does not write a head tag. `GET .../baryodev/pwa/settings`
+  returns the 180 by 180 URL in `icons.files`, in the entry whose `purpose` is `apple-touch-icon`.
+  Add this one line to your layout's `<head>`, with that URL:
+
+  ```html
+  <link rel="apple-touch-icon" href="/media/abc/logo.png?width=180&height=180&rmode=pad&format=png&v=1a2b3c4d">
+  ```
+
+Send `{ "icons": { "mediaKey": "<key>" } }` in the settings `PUT` to choose an image, and
+`{ "icons": { "mediaKey": null } }` to clear it. Leaving `icons` out keeps what is stored, and
+`DELETE` clears it with the other saved fields.
+
 ## What it records
 
 One row per browser, keyed by an id the browser generates for itself:

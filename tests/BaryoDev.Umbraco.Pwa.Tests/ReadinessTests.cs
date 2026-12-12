@@ -404,6 +404,28 @@ public class ReadinessTests
     }
 
     [Fact]
+    public async Task An_icon_src_with_a_query_string_and_fragment_is_found_on_disk()
+    {
+        var readiness = await CheckWith(new PwaIcon
+        {
+            Src = "/icon-192.png?width=192&height=192&rmode=pad&format=png&v=ab12cd34#x",
+            Sizes = "192x192",
+        });
+
+        var check = readiness.Checks.Single(c => c.Name == "Icon 192x192");
+        check.Passed.ShouldBeTrue();
+        check.Detail.ShouldContain("width=192");
+    }
+
+    [Fact]
+    public async Task A_missing_icon_with_a_query_string_is_still_reported_missing()
+    {
+        var readiness = await CheckWith(new PwaIcon { Src = "/definitely-not-here.png?width=192", Sizes = "192x192" });
+
+        readiness.Checks.Single(c => c.Name == "Icon 192x192").Passed.ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task One_icon_declaring_both_required_sizes_satisfies_both_checks()
     {
         // sizes is a space separated set, and declaring one file for several sizes is both legal

@@ -33,6 +33,11 @@ internal sealed class PwaStoredOfflinePage
     public Guid? DocumentKey { get; set; }
 }
 
+internal sealed class PwaStoredIcons
+{
+    public Guid? MediaKey { get; set; }
+}
+
 internal sealed class PwaStoredSettings
 {
     public long Revision { get; set; }
@@ -41,6 +46,9 @@ internal sealed class PwaStoredSettings
     // Left out of the row when no page is chosen, so a site that never picks one stores what it always did.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PwaStoredOfflinePage? OfflinePage { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PwaStoredIcons? Icons { get; set; }
 }
 
 internal readonly record struct PwaSaveResult(bool Conflict, long Revision);
@@ -77,6 +85,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
     private readonly DistributedCache _distributedCache;
     private readonly PwaOptionsChangeTokenSource _changeToken;
     private readonly ILogger<PwaSettingsStore> _logger;
+    private readonly IPwaIconResolver? _icons;
 
     public PwaSettingsStore(
         IKeyValueService keyValues,
@@ -84,8 +93,10 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
         IRuntimeState runtimeState,
         DistributedCache distributedCache,
         PwaOptionsChangeTokenSource changeToken,
-        ILogger<PwaSettingsStore> logger)
+        ILogger<PwaSettingsStore> logger,
+        IPwaIconResolver? icons = null)
     {
+        _icons = icons;
         _keyValues = keyValues;
         _scopeProvider = scopeProvider;
         _runtimeState = runtimeState;
@@ -138,6 +149,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
                 Revision = current.Revision + 1,
                 Manifest = document.Manifest ?? new PwaStoredManifest(),
                 OfflinePage = KeyOrNull(document.OfflinePage),
+                Icons = KeyOrNull(document.Icons),
             };
 
             if (!_keyValues.TrySetValue(Key, raw, JsonSerializer.Serialize(next, Json)))
@@ -175,6 +187,9 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
     private static PwaStoredOfflinePage? KeyOrNull(PwaStoredOfflinePage? page) =>
         page?.DocumentKey is { } key && key != Guid.Empty ? new PwaStoredOfflinePage { DocumentKey = key } : null;
 
+    private static PwaStoredIcons? KeyOrNull(PwaStoredIcons? icons) =>
+        icons?.MediaKey is { } key && key != Guid.Empty ? new PwaStoredIcons { MediaKey = key } : null;
+
     private PwaStoredSettings Parse(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return new PwaStoredSettings();
@@ -191,6 +206,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
 
             document.Manifest ??= new PwaStoredManifest();
             document.OfflinePage = KeyOrNull(document.OfflinePage);
+            document.Icons = KeyOrNull(document.Icons);
             return document;
         }
         catch (JsonException ex)
@@ -204,6 +220,7 @@ internal sealed class PwaSettingsStore : IPwaSettingsStore
     // then the distributed cache tells every other server.
     private void Announce()
     {
+        _icons?.Forget();
         _changeToken.Fire();
         try
         {
@@ -231,6 +248,8 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
     private readonly PwaConfiguredManifest _configured;
     private readonly IPwaOfflinePageResolver? _offlinePages;
     private readonly PwaOfflinePageWatch? _watch;
+    private readonly IPwaIconResolver? _icons;
+    private readonly PwaIconsWatch? _iconsWatch;
     private int _retryPending;
     private Timer? _retryTimer;
 
@@ -239,8 +258,12 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
         PwaOptionsChangeTokenSource changeToken,
         PwaConfiguredManifest configured,
         IPwaOfflinePageResolver? offlinePages = null,
-        PwaOfflinePageWatch? watch = null)
+        PwaOfflinePageWatch? watch = null,
+        IPwaIconResolver? icons = null,
+        PwaIconsWatch? iconsWatch = null)
     {
+        _icons = icons;
+        _iconsWatch = iconsWatch;
         _store = store;
         _changeToken = changeToken;
         _configured = configured;
@@ -264,6 +287,30 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
         Apply(options.Manifest, stored.Manifest);
         ApplyOfflinePage(options.ServiceWorker, stored.OfflinePage?.DocumentKey);
+        ApplyIcons(options.Manifest, stored.Icons?.MediaKey);
+    }
+
+    // Unusable media leaves the configured icons as they were. A maskable icon the editor listed in
+    // configuration stays after the two made from the image, since none is made here.
+    private void ApplyIcons(PwaManifestOptions target, Guid? key)
+    {
+        if (_icons is null) return;
+
+        _iconsWatch?.Watch(key);
+        if (key is not { } mediaKey) return;
+
+        var found = _icons.Resolve(mediaKey);
+        if (!found.Ok) return;
+
+        var maskable = target.Icons
+            .Where(i => i.Purpose?.Contains("maskable", StringComparison.OrdinalIgnoreCase) == true)
+            .ToList();
+
+        target.Icons = found.Files
+            .Where(f => f.Purpose == PwaMediaIcons.AnyPurpose)
+            .Select(f => new PwaIcon { Src = f.Src, Sizes = f.Sizes, Type = f.Type, Purpose = f.Purpose })
+            .Concat(maskable)
+            .ToList();
     }
 
     // A page that no longer resolves is ignored silently and the fallback stays whatever appsettings
@@ -391,8 +438,15 @@ internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettings
         AppCaches appCaches,
         IEventAggregator eventAggregator,
         ICacheRefresherNotificationFactory factory,
-        PwaOptionsRebuilder rebuilder)
-        : base(appCaches, eventAggregator, factory) => _rebuilder = rebuilder;
+        PwaOptionsRebuilder rebuilder,
+        IPwaIconResolver? icons = null)
+        : base(appCaches, eventAggregator, factory)
+    {
+        _rebuilder = rebuilder;
+        _icons = icons;
+    }
+
+    private readonly IPwaIconResolver? _icons;
 
     public override Guid RefresherUniqueId => UniqueId;
 
@@ -400,6 +454,7 @@ internal sealed class PwaSettingsCacheRefresher : CacheRefresherBase<PwaSettings
 
     public override void RefreshAll()
     {
+        _icons?.Forget();
         _rebuilder.RebuildNowAndAgain();
         base.RefreshAll();
     }

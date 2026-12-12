@@ -624,7 +624,10 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
 
         if (remote is null)
         {
-            var relative = src.StartsWith('/') ? src[1..] : src;
+            // The image pipeline's icon URLs carry a query string, and media file names arrive
+            // percent-encoded. Neither is part of the file's name on disk.
+            var path = src.Split('?', '#')[0];
+            var relative = Uri.UnescapeDataString(path.StartsWith('/') ? path[1..] : path);
             var file = _environment.WebRootFileProvider.GetFileInfo(relative);
 
             return file.Exists
