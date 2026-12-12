@@ -335,14 +335,49 @@ internal class PwaAssetGenerator : IPwaAssetGenerator
               + "// content sync mark is written either way: it is a time the server chose, not visitor data."
             : "// Mirrors TrackInstalls. With tracking off nothing is written to the meta cache.";
         // Only a configured or chosen fallback gets its assets precached, so a site on the default
-        // "/" keeps the worker it had before.
+        // "/" keeps its asset precache off.
+        var contentPage = sw.NavigationFallbackUpdated is not null;
         var precacheAssets = sw.PrecacheFallbackAssets
+            || contentPage
             || !string.Equals(sw.NavigationFallback, "/", StringComparison.Ordinal);
         var readHtml = precacheAssets ? "const copy = resp.clone();\n        " : string.Empty;
         var putFallback = precacheAssets
-            ? "await caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));\n        await precacheFallbackAssets(copy);"
+            ? "await caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));\n        "
+              + (contentPage ? "await settleFallback(false).catch(() => {});\n        " : string.Empty)
+              + "await precacheFallbackAssets(copy);"
             : "return caches.open(SHELL).then((c) => c.put(NAV_FALLBACK, repaired));";
         var assetFns = precacheAssets ? FallbackAssetScript(J(Under("/umbraco/"))) : string.Empty;
+
+        // Present only for a chosen content page. The revision is a keyed hash, so someone reading the
+        // worker can learn that the page changed and nothing else: without the secret the date cannot
+        // be recovered or checked. The first rebuild after a change and the delayed one carry different
+        // values, so a browser that installed in between installs again.
+        var revLine = string.Empty;
+        var refusal = "if (!cacheable(resp)) return;";
+        var settleFns = string.Empty;
+        // A worker with no content page forgets the record once it has acted on it. One with a page
+        // keeps it: settleFallback rewrites it after a good fetch, and a failed fetch must not lose it.
+        var forgetKey = contentPage
+            ? string.Empty
+            : "    if (last) await meta.delete(FALLBACK_URL_KEY);\n";
+        if (sw.NavigationFallbackUpdated is { } updated)
+        {
+            var rev = "0000000000";
+            if (!string.IsNullOrEmpty(sw.NavigationFallbackSecret))
+            {
+                var message = updated.Ticks.ToString(CultureInfo.InvariantCulture)
+                    + (sw.NavigationFallbackSettled ? string.Empty : ":first");
+                rev = Convert.ToHexString(HMACSHA256.HashData(
+                    Encoding.UTF8.GetBytes(sw.NavigationFallbackSecret), Encoding.UTF8.GetBytes(message)))
+                    .ToLowerInvariant()[..10];
+            }
+
+            revLine = $"const NAV_FALLBACK_REV = \"{rev}\";\n";
+            // A protected page answers an anonymous fetch with a redirect to the sign-in page, whose
+            // HTML must not become the offline page. A slash or case change of the same path is not that.
+            refusal = "if (!cacheable(resp) || !samePath(new URL(resp.url).pathname, new URL(NAV_FALLBACK, self.location.origin).pathname)) {\n          return settleFallback(true).catch(() => {});\n        }";
+            settleFns = FallbackSettleScript;
+        }
 
         var meta = J($"{sw.CachePrefix}-meta");
         var countOn = _options.CurrentValue.TrackInstalls && _options.CurrentValue.TrackOfflineUse ? "true" : "false";
@@ -364,6 +399,7 @@ const API = {{api}};
 const API_PREFIX = {{apiPrefix}};
 const SKIP = {{skip}};
 const NAV_FALLBACK = {{navFallback}};
+{{revLine}}const FALLBACK_FETCH_MS = 5000;
 // The most entries a runtime cache keeps. The oldest written are evicted first. The navigation
 // fallback is never evicted.
 const MAX_ENTRIES = 200;
@@ -377,10 +413,12 @@ self.addEventListener("install", (event) => {
   // been the one write in this worker that ignores what the server said, and it keeps the
   // redirect flag: a redirected response cannot be replayed for a navigation, which is the
   // failure this precache exists to prevent.
+  event.waitUntil(dropOldFallback());
   event.waitUntil(
-    fetch(NAV_FALLBACK)
+    // "reload" so the HTTP cache cannot answer with the copy a previous install saw.
+    fetch(NAV_FALLBACK, { cache: "reload", signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(FALLBACK_FETCH_MS) : undefined })
       .then(async (resp) => {
-        if (!cacheable(resp)) return;
+        {{refusal}}
 
         // A redirected response cannot be replayed for a navigation under the source URL. Keep
         // that safety rule, but cache an equivalent response whose body and metadata came from the
@@ -442,7 +480,18 @@ function storable(resp) {
   return cacheable(resp) && !resp.redirected;
 }
 
-{{assetFns}}self.addEventListener("activate", (event) => {
+// A content page recorded in META that is no longer the fallback leaves no copy behind.
+const FALLBACK_URL_KEY = new URL("/__baryodev-pwa-fallback", self.location.origin).href;
+async function dropOldFallback() {
+  try {
+    const meta = await caches.open(META);
+    const last = await meta.match(FALLBACK_URL_KEY);
+    const previous = last ? await last.text() : "";
+    if (previous && previous !== new URL(NAV_FALLBACK, self.location.origin).href) await caches.open(SHELL).then((c) => c.delete(previous, { ignoreVary: true }));
+{{forgetKey}}  } catch (e) {}
+}
+
+{{settleFns}}{{assetFns}}self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
@@ -891,6 +940,31 @@ async function sync() {
 }
 """;
 
+    // A refused answer drops the copy kept under the current URL, so a page that became protected or
+    // unpublished is not served offline from an old one. A fetch that failed never gets here. The URL
+    // last stored is kept in the meta cache so a changed fallback URL leaves no old entry behind.
+    private const string FallbackSettleScript = """
+function samePath(a, b) {
+  const norm = (p) => {
+    const lower = p.toLowerCase();
+    return lower.length > 1 && lower.endsWith("/") ? lower.slice(0, -1) : lower;
+  };
+  return norm(a) === norm(b);
+}
+
+async function settleFallback(refused) {
+  const shell = await caches.open(SHELL);
+  const meta = await caches.open(META);
+  const current = new URL(NAV_FALLBACK, self.location.origin).href;
+  const last = await meta.match(FALLBACK_URL_KEY);
+  const previous = last ? await last.text() : "";
+  if (previous && previous !== current) await shell.delete(previous, { ignoreVary: true });
+  if (refused) await shell.delete(current, { ignoreVary: true });
+  await meta.put(FALLBACK_URL_KEY, new Response(current));
+}
+
+""";
+
     private static string FallbackAssetScript(string backoffice) => $$"""
 // The fallback page is useless offline if it renders unstyled, so the stylesheets, scripts and images
 // it names are stored with it. Found with a tolerant pattern because a worker has no DOM. Same origin
@@ -944,7 +1018,7 @@ async function precacheFallbackAssets(copy) {
     const html = await copy.text();
     await Promise.all(
       fallbackAssetUrls(html).map((href) =>
-        fetch(href, { signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(FALLBACK_ASSET_FETCH_MS) : undefined })
+        fetch(href, { cache: "reload", signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(FALLBACK_ASSET_FETCH_MS) : undefined })
           .then((resp) => (storable(resp) ? putBounded(SHELL, new Request(href), resp) : undefined))
           .catch(() => {}),
       ),

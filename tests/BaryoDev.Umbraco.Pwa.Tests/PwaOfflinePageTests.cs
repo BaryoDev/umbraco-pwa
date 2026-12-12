@@ -17,6 +17,7 @@ using Umbraco.Cms.Core.Models.ContentEditing;
 using Umbraco.Cms.Core.Models.ContentPublishing;
 using Umbraco.Cms.Core.Models.Entities;
 using Umbraco.Cms.Core.Routing;
+using Umbraco.Cms.Core.Scoping;
 using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Core.Strings;
 using Umbraco.Cms.Core.Web;
@@ -100,11 +101,24 @@ public class PwaOfflinePageTests : IDisposable
             types.CreateAsync(type, Constants.Security.SuperUserKey).GetAwaiter().GetResult().Success.ShouldBeTrue();
         }
 
-        // Pages of this type can sit under each other, for the tests that need a parent.
+        // Pages of this type can sit under each other, for the tests that need a parent, and carry
+        // a text property a republish can change without changing the URL.
         var saved = types.Get(TypeAlias)!;
-        if (saved.AllowedContentTypes?.Any(t => t.Key == saved.Key) == true) return;
+        var hasBody = saved.PropertyTypes.Any(p => p.Alias == "body");
+        var nests = saved.AllowedContentTypes?.Any(t => t.Key == saved.Key) == true;
+        if (hasBody && nests) return;
 
-        saved.AllowedContentTypes = [new ContentTypeSort(saved.Key, 0, TypeAlias)];
+        if (!hasBody)
+        {
+            var textstring = _site.Resolve<IDataTypeService>().GetAsync(Constants.DataTypes.Guids.TextstringGuid)
+                .GetAwaiter().GetResult();
+            saved.AddPropertyType(
+                new PropertyType(_site.Resolve<IShortStringHelper>(), textstring!, "body") { Name = "Body" },
+                "content",
+                "Content");
+        }
+
+        if (!nests) saved.AllowedContentTypes = [new ContentTypeSort(saved.Key, 0, TypeAlias)];
         types.UpdateAsync(saved, Constants.Security.SuperUserKey).GetAwaiter().GetResult().Success.ShouldBeTrue();
     }
 
@@ -447,6 +461,94 @@ public class PwaOfflinePageTests : IDisposable
         (await WorkerAsync()).ShouldContain(FallbackLine(after));
     }
 
+    private static string RevisionLine(string worker) =>
+        worker.Split('\n').FirstOrDefault(l => l.StartsWith("const NAV_FALLBACK_REV")) ?? "";
+
+    [Fact]
+    public async Task Republishing_the_page_at_the_same_url_changes_the_worker()
+    {
+        var page = Node();
+        await WaitForPage(page);
+        var url = Resolver.Resolve(page.Key).Url!;
+        Choose(page);
+        await WaitForWorker(w => w.Contains(FallbackLine(url)) && RevisionLine(w).Length > 0);
+        var before = RevisionLine(await WorkerAsync());
+
+        Run(_editing.UpdateAsync(
+            page.Key,
+            new ContentUpdateModel
+            {
+                Variants = Named(page.Name!),
+                Properties = [new PropertyValueModel { Alias = "body", Value = $"Changed {Guid.NewGuid():N}" }],
+            },
+            Constants.Security.SuperUserKey)).Success.ShouldBeTrue();
+        PublishNode(page.Key);
+
+        await WaitForWorker(w => RevisionLine(w).Length > 0 && RevisionLine(w) != before);
+        (await WorkerAsync()).ShouldContain(FallbackLine(url));
+    }
+
+    [Fact]
+    public async Task A_page_under_a_hostname_is_refused_with_a_reason_and_a_relative_one_is_accepted()
+    {
+        var page = Node();
+        await WaitForPage(page);
+
+        var absolute = PwaOfflinePageResolver.Judge("https://example.test/offline", page.Name, [page.Id], page.UpdateDate);
+        var relative = PwaOfflinePageResolver.Judge("/offline", page.Name, [page.Id], page.UpdateDate);
+
+        absolute.Resolved.ShouldBeFalse();
+        absolute.Problem.ShouldContain("hostname");
+        absolute.Problem.ShouldContain("relative URL");
+        PwaOfflinePageResolver.Judge("//example.test/offline", page.Name, [page.Id], page.UpdateDate).Resolved.ShouldBeFalse();
+        relative.Resolved.ShouldBeTrue();
+        relative.Updated.ShouldBe(page.UpdateDate);
+    }
+
+    [Fact]
+    public async Task A_lookup_that_failed_is_tried_once_more_and_never_in_a_loop()
+    {
+        var source = new PwaOptionsChangeTokenSource();
+        var fired = 0;
+        using var _ = ChangeToken.OnChange(source.GetChangeToken, () => Interlocked.Increment(ref fired));
+        var overlay = new PwaSettingsOverlay(
+            new FixedStore(new PwaStoredSettings { OfflinePage = new PwaStoredOfflinePage { DocumentKey = Guid.NewGuid() } }),
+            source,
+            new PwaConfiguredManifest(),
+            new FailingResolver(),
+            WatchOver(source));
+
+        overlay.PostConfigure(null, Configured());
+        Volatile.Read(ref fired).ShouldBe(0);
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Volatile.Read(ref fired).ShouldBe(1);
+
+        overlay.PostConfigure(null, Configured());
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Volatile.Read(ref fired).ShouldBe(1);
+    }
+
+    [Fact]
+    public void A_domain_or_language_change_rebuilds_only_when_a_content_page_is_chosen()
+    {
+        var source = new PwaOptionsChangeTokenSource();
+        var watch = WatchOver(source);
+        var token = source.GetChangeToken();
+
+        watch.SettingsChanged();
+        token.HasChanged.ShouldBeFalse();
+
+        watch.Watch(Guid.NewGuid(), []);
+        watch.SettingsChanged();
+        token.HasChanged.ShouldBeTrue();
+    }
+
+    private sealed class FailingResolver : IPwaOfflinePageResolver
+    {
+        public PwaOfflinePage Resolve(Guid documentKey) =>
+            new(false, null, null, "That page could not be checked just now.", [], null, true);
+    }
+
     [Theory]
     [InlineData("unpublish")]
     [InlineData("trash")]
@@ -763,6 +865,225 @@ public class PwaOfflinePageTests : IDisposable
             "{\"revision\":4,\"manifest\":{},\"offlinePage\":{\"documentKey\":\"00000000-0000-0000-0000-000000000000\"}}");
 
         _store.Read().OfflinePage.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task The_secret_is_made_at_the_first_save_of_a_page_kept_after_and_never_returned()
+    {
+        var page = Node();
+        await WaitForPage(page);
+        _store.Read().RevisionSecret.ShouldBeNull();
+
+        Choose(page);
+        var secret = _store.Read().RevisionSecret;
+        secret.ShouldNotBeNullOrWhiteSpace();
+
+        _store.TrySave(
+            new PwaStoredSettings
+            {
+                Manifest = new PwaStoredManifest { Name = "Again" },
+                OfflinePage = new PwaStoredOfflinePage { DocumentKey = page.Key },
+            },
+            _store.Read().Revision);
+        _store.Read().RevisionSecret.ShouldBe(secret);
+
+        var view = Body<PwaSettingsView>(Controller().Get(), 200);
+        System.Text.Json.JsonSerializer.Serialize(view).ShouldNotContain(secret!);
+
+        await WaitForWorker(w => w.Contains("const NAV_FALLBACK_REV"));
+        (await WorkerAsync()).ShouldNotContain(secret!);
+    }
+
+    [Fact]
+    public void A_row_that_never_had_a_page_stores_no_secret()
+    {
+        _store.TrySave(new PwaStoredSettings { Manifest = new PwaStoredManifest { Name = "Saved" } }, _store.Read().Revision);
+
+        _site.Resolve<IKeyValueService>().GetValue(PwaSettingsStore.Key)!.ShouldNotContain("revisionSecret");
+    }
+
+    private sealed class ResolvedResolver : IPwaOfflinePageResolver
+    {
+        public PwaOfflinePage Resolve(Guid documentKey) =>
+            new(true, "Page", "/page", null, [1], new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc));
+    }
+
+    [Fact]
+    public async Task A_build_right_after_a_change_is_unsettled_and_the_delayed_build_and_a_fresh_start_are_settled()
+    {
+        var source = new PwaOptionsChangeTokenSource();
+        var rebuilder = RebuilderOver(source);
+        var watch = new PwaOfflinePageWatch(rebuilder, _site.Resolve<DistributedCache>(), NullLogger<PwaOfflinePageWatch>.Instance);
+        var overlay = new PwaSettingsOverlay(
+            new FixedStore(new PwaStoredSettings
+            {
+                OfflinePage = new PwaStoredOfflinePage { DocumentKey = Guid.NewGuid() },
+                RevisionSecret = "stored-secret",
+            }),
+            source,
+            new PwaConfiguredManifest(),
+            new ResolvedResolver(),
+            watch);
+
+        PwaServiceWorkerOptions Build()
+        {
+            var options = Configured();
+            overlay.PostConfigure(null, options);
+            return options.ServiceWorker;
+        }
+
+        Build().NavigationFallbackSettled.ShouldBeTrue();
+        Build().NavigationFallbackSecret.ShouldBe("stored-secret");
+
+        rebuilder.RebuildNowAndAgain();
+        Build().NavigationFallbackSettled.ShouldBeFalse();
+
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Build().NavigationFallbackSettled.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void An_older_timer_callback_does_not_settle_a_newer_change()
+    {
+        var rebuilder = RebuilderOver(new PwaOptionsChangeTokenSource());
+        var callbacks = new List<Action>();
+        rebuilder.StartTimer = (_, run) =>
+        {
+            callbacks.Add(run);
+            return new NoopDisposable();
+        };
+
+        rebuilder.RebuildNowAndAgain();
+        rebuilder.RebuildNowAndAgain();
+        callbacks.Count.ShouldBe(2);
+
+        callbacks[0]();
+        rebuilder.Settled.ShouldBeFalse();
+
+        callbacks[1]();
+        rebuilder.Settled.ShouldBeTrue();
+    }
+
+    private sealed class NoopDisposable : IDisposable
+    {
+        public void Dispose()
+        {
+        }
+    }
+
+    private async Task<string> StoreRowWithPageAndNoSecret()
+    {
+        var page = Node();
+        await WaitForPage(page);
+        _site.Resolve<IKeyValueService>().SetValue(
+            PwaSettingsStore.Key,
+            $"{{\"revision\":7,\"manifest\":{{}},\"offlinePage\":{{\"documentKey\":\"{page.Key}\"}}}}");
+        return page.Key.ToString();
+    }
+
+    private PwaSettingsOverlay OverlayOverStore() =>
+        new(_store, new PwaOptionsChangeTokenSource(), new PwaConfiguredManifest(), new ResolvedResolver(), null,
+            _site.Resolve<ICoreScopeProvider>());
+
+    [Fact]
+    public async Task A_stored_page_with_no_secret_is_given_one()
+    {
+        await StoreRowWithPageAndNoSecret();
+        _store.Read().RevisionSecret.ShouldBeNull();
+
+        var overlay = OverlayOverStore();
+        overlay.PostConfigure(null, Configured());
+        await overlay.SecretWork.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var stored = _store.Read();
+        stored.RevisionSecret.ShouldNotBeNullOrWhiteSpace();
+        stored.Revision.ShouldBe(8);
+        stored.OfflinePage.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public void Two_attempts_to_give_a_secret_end_with_one_value_when_the_first_save_loses()
+    {
+        var store = new RacingStore();
+        PwaSettingsOverlay Over() => new(store, new PwaOptionsChangeTokenSource(), new PwaConfiguredManifest());
+
+        Over().EnsureSecret();
+        Over().EnsureSecret();
+
+        store.Saves.ShouldBe(1);
+        store.Document.RevisionSecret.ShouldBe("winner");
+        store.Document.Revision.ShouldBe(8);
+    }
+
+    private sealed class RacingStore : IPwaSettingsStore
+    {
+        public int Saves;
+
+        public PwaStoredSettings Document { get; private set; } = new()
+        {
+            Revision = 7,
+            OfflinePage = new PwaStoredOfflinePage { DocumentKey = Guid.NewGuid() },
+        };
+
+        public PwaStoredSettings Read(out bool read)
+        {
+            read = true;
+            return Document;
+        }
+
+        // The other server's save lands first, so the caller's compare fails.
+        public PwaSaveResult TrySave(PwaStoredSettings d, long expectedRevision)
+        {
+            Saves++;
+            Document = new PwaStoredSettings
+            {
+                Revision = Document.Revision + 1,
+                OfflinePage = Document.OfflinePage,
+                RevisionSecret = "winner",
+            };
+            return new PwaSaveResult(true, Document.Revision);
+        }
+
+        public void Reset() => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task The_worker_revision_is_not_the_constant_once_a_missing_secret_is_stored()
+    {
+        var key = await StoreRowWithPageAndNoSecret();
+        var overlay = OverlayOverStore();
+
+        var before = Configured();
+        overlay.PostConfigure(null, before);
+        before.ServiceWorker.NavigationFallbackSecret.ShouldBeNull();
+
+        await overlay.SecretWork.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var after = Configured();
+        overlay.PostConfigure(null, after);
+        after.ServiceWorker.NavigationFallbackSecret.ShouldNotBeNullOrWhiteSpace();
+        key.ShouldNotBeNullOrWhiteSpace();
+
+        _site.Resolve<PwaOptionsChangeTokenSource>().Fire();
+        await WaitForWorker(w => RevisionLine(w).Length > 0 && !RevisionLine(w).Contains("0000000000"));
+    }
+
+    [Fact]
+    public void A_failed_lookup_keeps_the_ancestor_ids_the_watch_already_had()
+    {
+        var ancestor = Node();
+        var key = Guid.NewGuid();
+        var rebuilder = RebuilderOver(new PwaOptionsChangeTokenSource());
+        rebuilder.StartTimer = (_, _) => new NoopDisposable();
+        var watch = new PwaOfflinePageWatch(rebuilder, _site.Resolve<DistributedCache>(), NullLogger<PwaOfflinePageWatch>.Instance);
+
+        watch.Watch(key, [ancestor.Id]);
+        watch.Watch(key, [], failed: true);
+
+        watch.Concerns([ancestor]).ShouldBeTrue();
+
+        watch.Watch(key, []);
+        watch.Concerns([ancestor]).ShouldBeFalse();
     }
 
     private sealed class FixedStore(PwaStoredSettings document) : IPwaSettingsStore
