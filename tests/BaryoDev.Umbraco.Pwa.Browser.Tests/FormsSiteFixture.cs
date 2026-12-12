@@ -24,7 +24,9 @@ public class FormsSiteFixture : LiveSiteFixture
     }
 }
 
-[CollectionDefinition(Name)]
+// Alone, after the other collections: two Umbraco sites and two browsers at once starve a CI runner,
+// and the shared site's tests then time out.
+[CollectionDefinition(Name, DisableParallelization = true)]
 public class FormsSiteCollection : ICollectionFixture<FormsSiteFixture>
 {
     public const string Name = "forms-site";

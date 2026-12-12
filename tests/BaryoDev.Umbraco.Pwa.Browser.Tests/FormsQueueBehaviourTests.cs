@@ -232,9 +232,12 @@ public class FormsQueueBehaviourTests
         await s.Page.Context.SetOfflineAsync(false);
 
         await WaitFor("one handler call", async () => await CallCount() == 1);
-        await WaitFor("queue empty or item sent", async () => (await Items(s.Page)).GetArrayLength() == 0 || await StateIs(s.Page, "sent"));
-        await s.Page.ReloadAsync();
+        // The page replayed it itself, so it says so now, once, and keeps nothing.
         await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Sent);
+        await WaitFor("queue empty", async () => (await Items(s.Page)).GetArrayLength() == 0);
+        await s.Page.ReloadAsync();
+        await s.Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
+        (await s.Page.Locator("#contact + [role=status]").InnerTextAsync()).ShouldNotContain(Sent);
         (await CallCount()).ShouldBe(1);
     }
 
@@ -363,10 +366,12 @@ public class FormsQueueBehaviourTests
     [Fact]
     public async Task A_replacement_token_that_is_also_expired_fails_the_item_with_its_values_kept()
     {
-        var s = await Open(prepare: () => Hook("expired-tokens", 2));
+        // Every token is expired, so whichever request takes one, the replacement is expired too.
+        var s = await Open(prepare: () => Hook("expired-tokens", 99));
         await s.Page.Context.SetOfflineAsync(true);
         await Submit(s.Page);
         await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        (await Items(s.Page))[0].GetProperty("token").GetString().ShouldBe("expired-token");
 
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
@@ -441,7 +446,7 @@ public class FormsQueueBehaviourTests
         await s.Page.EvaluateAsync("() => window.dispatchEvent(new Event('online'))");
 
         await WaitFor("one handler call", async () => await CallCount() == 1);
-        await WaitFor("item state sent", async () => await StateIs(s.Page, "sent"));
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Sent);
     }
 
     [Fact]
