@@ -295,6 +295,45 @@ public class PwaOfflinePageView
     public bool Resolved { get; set; }
 }
 
+/// <summary>The media item an editor chose as the one source of the install icons.</summary>
+public class PwaIconsSettings
+{
+    /// <summary>The key of a raster image in the media library. Null means the configured icons.</summary>
+    public Guid? MediaKey { get; set; }
+}
+
+/// <summary>One icon URL made from the chosen image.</summary>
+public class PwaIconFileView
+{
+    /// <summary>Site-relative URL of the image pipeline. It changes when the image is saved again.</summary>
+    public string Src { get; set; } = string.Empty;
+
+    public string Sizes { get; set; } = string.Empty;
+
+    public string Type { get; set; } = string.Empty;
+
+    /// <summary><c>any</c> for the manifest icons, <c>apple-touch-icon</c> for the one a layout links to.</summary>
+    public string Purpose { get; set; } = string.Empty;
+}
+
+/// <summary>The chosen icon image, and whether its icons are in use right now.</summary>
+public class PwaIconsView
+{
+    /// <summary>The stored key. Null when none is stored.</summary>
+    public Guid? MediaKey { get; set; }
+
+    /// <summary>The media item name. Null when nothing is stored or the item cannot be found.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>True when the image can be used and the manifest lists its icons.</summary>
+    public bool Resolved { get; set; }
+
+    /// <summary>Why the image cannot be used. Null when it can, or when none is stored.</summary>
+    public string? Problem { get; set; }
+
+    public List<PwaIconFileView> Files { get; set; } = new();
+}
+
 /// <summary>The manifest settings in three layers, so an editor can see what each one contributes.</summary>
 public class PwaSettingsView
 {
@@ -312,6 +351,9 @@ public class PwaSettingsView
 
     /// <summary>The chosen offline page, with its name and URL when it can still be used.</summary>
     public PwaOfflinePageView OfflinePage { get; set; } = new();
+
+    /// <summary>The icons made from one media image, when an editor chose one.</summary>
+    public PwaIconsView Icons { get; set; } = new();
 }
 
 public class PwaSettingsSaveRequest
@@ -327,6 +369,12 @@ public class PwaSettingsSaveRequest
     /// <c>documentKey</c> clears it, and a key chooses that page.
     /// </summary>
     public PwaOfflinePageSettings? OfflinePage { get; set; }
+
+    /// <summary>
+    /// Optional. Left out or null keeps the stored icon image as it is. An object with a null
+    /// <c>mediaKey</c> clears it, and a key is checked before the save is accepted.
+    /// </summary>
+    public PwaIconsSettings? Icons { get; set; }
 }
 
 public class PwaSettingsSaveResult

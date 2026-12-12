@@ -281,6 +281,34 @@ the page's key.
 - **A page that redirects is not stored.** If the page answers with a redirect, for example to a
   sign-in page, nothing is stored for it.
 
+### Icons from one image
+
+Choose one image from the media library and the manifest lists two icons made from it, followed by
+any icon you configured with a `Purpose` containing `maskable`.
+
+- **What is produced.** A 192 by 192 and a 512 by 512 PNG (purpose `any`) for the manifest, and a
+  180 by 180 PNG for the Apple touch icon. The image should be square and at least 512 by 512. It is
+  fitted with padding, never cropped.
+- **Nothing is written to disk.** The sizes are URLs of Umbraco's own image pipeline, so it does the
+  resizing on request and keeps its own cache. The URLs carry a short value taken from the media
+  item's last save date, so saving the image again gives browsers a new URL.
+- **Accepted files.** PNG, JPG, JPEG, WEBP or GIF. An SVG is refused with a message to export a PNG.
+  An item that is missing, in the recycle bin or without a file is refused too, and the error names
+  `icons`.
+- **No maskable icon is made.** To get one, make your own image and list it in configuration with
+  `"Purpose": "maskable"`. It is kept after the two generated icons. Splash screens are not
+  generated either.
+- **When the image goes away** the configured icons apply as before. The reason is in `icons.problem` of the settings `GET`, since the dashboard has no icons screen yet.
+- **Apple touch icon.** The package does not write a head tag. `GET .../baryodev/pwa/settings`
+  returns the 180 by 180 URL in `icons.files`, in the entry whose `purpose` is `apple-touch-icon`.
+  Add one `<link rel="apple-touch-icon" href="...">` line to your layout's `<head>`, with that
+  URL. It is the image's own address with the width, the height, `format=png` and a cache buster
+  that changes when the image is replaced.
+
+Send `{ "icons": { "mediaKey": "<key>" } }` in the settings `PUT` to choose an image, and
+`{ "icons": { "mediaKey": null } }` to clear it. Leaving `icons` out keeps what is stored, and
+`DELETE` clears it with the other saved fields.
+
 ## What it records
 
 One row per browser, keyed by an id the browser generates for itself:
