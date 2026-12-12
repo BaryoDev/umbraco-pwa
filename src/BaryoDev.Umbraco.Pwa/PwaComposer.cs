@@ -81,6 +81,10 @@ public class PwaComposer : IComposer
         builder.AddNotificationHandler<ContentDeletedNotification, PwaOfflinePageHandler>();
         builder.AddNotificationHandler<PublicAccessEntrySavedNotification, PwaOfflinePageHandler>();
         builder.AddNotificationHandler<PublicAccessEntryDeletedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<DomainSavedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<DomainDeletedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<LanguageSavedNotification, PwaOfflinePageHandler>();
+        builder.AddNotificationHandler<LanguageDeletedNotification, PwaOfflinePageHandler>();
     }
 }
 

@@ -415,6 +415,15 @@ public class PwaServiceWorkerOptions
     /// <summary>Set when the fallback is a page an editor chose, which is then precached with its assets.</summary>
     internal bool PrecacheFallbackAssets { get; set; }
 
+    /// <summary>When the chosen content page last changed. Only a keyed hash of it reaches the worker, so a republish gives new bytes.</summary>
+    internal DateTime? NavigationFallbackUpdated { get; set; }
+
+    /// <summary>The key for that hash. Never written to the worker, a log or the settings API.</summary>
+    internal string? NavigationFallbackSecret { get; set; }
+
+    /// <summary>False for the first build after a change, so the delayed build that follows gives different bytes.</summary>
+    internal bool NavigationFallbackSettled { get; set; } = true;
+
     /// <summary>
     /// Scripts the generated worker loads with <c>importScripts</c>, first thing, so a site can
     /// add its own handlers (push, sync) without replacing the worker.
