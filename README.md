@@ -559,6 +559,160 @@ All options, under `BaryoDev:Pwa:ServiceWorker:ContentSync`:
 The readiness check "Content sync" appears while the option is on and warns when `ServeAssets` is off,
 because then this package serves neither the worker nor the client.
 
+## Forms sync
+
+`FormSync:Enabled` lets a visitor submit a form while offline. The page saves the values on the
+device, and they are sent when the connection returns. It is off by default. With it off nothing
+changes, both endpoints under `/umbraco/pwa/api/forms-sync` answer `404`, and the client deletes any
+queue an earlier configuration left. The threat model for it is in
+[THREAT-MODEL.md](THREAT-MODEL.md#forms-sync-endpoints-off-by-default).
+
+**What it does.** When the browser reports no connection at the moment of a submit, the page cancels
+the submit, saves the values and shows "Saved on this device. Not sent yet." Later the values are
+sent to your handler.
+
+**What it does not do.**
+
+- Only single-step forms are queued. A form with a file input, a CAPTCHA (`data-sitekey`,
+  reCAPTCHA, hCaptcha or a field with `captcha` in its name) or more than one step is left alone, and
+  so is a form with `autocomplete="off"`.
+- An online submit is untouched. The form posts as it always did.
+- Forms added to the page after it loads are not seen. The page looks at its forms once.
+
+### Turning it on
+
+```json
+{
+  "BaryoDev": { "Pwa": { "FormSync": {
+    "Enabled": true,
+    "FormIds": [ "6f1c2a9e-0d3b-4c57-9a41-2b8e5f7d3c10" ]
+  } } }
+}
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `Enabled` | `false` | Turns on the endpoints, the worker replay and the page queue |
+| `FormIds` | empty | The forms that may be queued, so none is until you list it. Each is the value of the form's hidden `FormId` input |
+| `MaxAgeHours` | `72` | How long a saved submission is kept on the device (1 to 720) |
+| `TokenLifetimeHours` | `72` | How long a submission token stays valid (1 to 720) |
+| `MaxRequestsPerMinute` | `30` | Requests per address to the two endpoints before `429`. Both share the budget. `0` turns the limit off |
+
+### The handler
+
+The package registers no handler, so a site has to supply one. Until it does, the endpoint answers
+`501` and a queued submission is never sent. The handler decides what happens to the values. The
+example writes them through an interface the site supplies, `IEnquiryStore` here:
+
+```csharp
+using BaryoDev.Umbraco.Pwa.Models;
+using BaryoDev.Umbraco.Pwa.Services;
+
+public class EnquiryHandler(IEnquiryStore store) : IPwaFormSubmissionHandler
+{
+    public async Task<PwaFormSubmissionResult> SubmitAsync(
+        PwaFormSubmission submission, CancellationToken cancellationToken)
+    {
+        var email = submission.Values.GetValueOrDefault("Email")?.FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
+            return PwaFormSubmissionResult.Invalid(new Dictionary<string, string[]>
+            {
+                ["Email"] = ["Enter an email address."],
+            });
+
+        if (!await store.IsOpenAsync(cancellationToken))
+            return PwaFormSubmissionResult.Rejected("We are not taking enquiries right now.");
+
+        await store.SaveAsync(submission.FormId, submission.Values, cancellationToken);
+        return PwaFormSubmissionResult.Accepted();
+    }
+}
+```
+
+Register it in a composer with `builder.Services.AddScoped<IPwaFormSubmissionHandler, EnquiryHandler>()`
+or `AddTransient`. The values are public input, so validate them as you would a posted form. A site
+that uses Umbraco Forms writes the record through whichever API its Forms version offers. This
+package does not reference Forms.
+
+`Invalid` and `Rejected` say nothing was saved. Return them rather than throwing.
+
+### What the visitor sees
+
+- Saved: "Saved on this device. Not sent yet."
+- Sent: "Your earlier message was sent." It is shown once on a later page load, and the item is removed on the next page load that has that form.
+- Not sent: "Your message was not sent." followed by a reason, and the form is filled in again with
+  what they typed. The field errors from `Invalid` are listed under it, and your `Rejected` reason is
+  shown as given, cut to 300 characters. Field errors are capped at 100 fields and 10 messages each, and
+  each message is cut to 300 characters. Each saved or failed item has a "Discard" button.
+- If the device cannot save it: "Could not save this on your device."
+
+The reasons the package itself gives are "It could not be sent." (when the site answers 400, 403 or
+415), "It was saved too long ago to be sent.", "This message expired
+before it could be sent.", "We could not confirm your message arrived. Check before sending it
+again.", "This form can no longer be sent from this device.", "The site could not take it. Please send
+it again." and "The site did not accept it.". The strings are fixed English text and are not
+configurable.
+
+### Delivery guarantee
+
+A submission is accepted at most once per key. The server claims the key before it calls your
+handler, so a crash between the handler succeeding and the answer being sent can lose a submission and
+can never duplicate one. The claim is released only when the handler returns `Invalid` or `Rejected`.
+
+A failure after the claim is never retried with the same token. If the handler throws, returns
+`null` or takes longer than 30 seconds, the endpoint answers `502`, the item is marked failed and
+the visitor is asked to send it again. If the visitor's connection drops there is no answer to read:
+the item stays pending with the claim kept, and the next replay shows it as unconfirmed ("We could not
+confirm your message arrived. Check before sending it again."). A retry that might have saved
+twice is worse than a message the visitor knows to resend.
+
+### Privacy and shared devices
+
+What is stored on the device, in IndexedDB under the name `pwa-forms`: the form id, the values the
+visitor typed, a submission token once it has one, and timestamps. Nothing is sent anywhere until the
+connection is back, and then only to your own site.
+
+- **Never stored:** password fields, any field with `autocomplete="off"` on it or on an element around
+  it, card fields (`cc-*`), one-time codes, new and current password fields, file inputs, fields
+  whose name starts with `__`, and `ufprt`.
+- **Sent items keep no values.** Once a submission is accepted its values are emptied, and the item
+  is removed on the next page load.
+- **Failed items keep their values**, so the form can be filled in again. They go when the visitor
+  discards them, or a day after `MaxAgeHours`, counted from when they failed or were sent.
+- **A submission not sent within `MaxAgeHours`** is not sent. It is marked failed with its values
+  kept, so the visitor learns it was never delivered.
+- **Turning the feature off** deletes the whole queue on the next page load of each device. Until a
+  device loads a page it keeps what it has.
+
+The risk is a shared device. Someone who uses the same browser profile can see a pending item, and the
+saved text sits on disk unencrypted until it is sent or expires. Lower `MaxAgeHours` to shorten that.
+Do not list a form that collects anything you would not want left on a library computer.
+
+### Security
+
+The token is not authentication. Anyone can fetch one, so it bounds replay (one use, a lifetime, one
+form) and does not stop a script posting to a listed form. It is weaker than antiforgery, which a
+replay from a service worker cannot carry. Bot defence stays with your handler. Submissions must come
+from the same origin, and the tokens rely on ASP.NET Core data protection, so a load-balanced site
+needs a shared key ring.
+
+A site behind a TLS-terminating proxy must enable forwarded headers (`UseForwardedHeaders`). The origin
+check compares the `Origin` header with the request's own scheme and host, so without it every
+visitor is refused. The rate limit counts per address (per /64 for IPv6, kept in memory and never
+stored), so without it every visitor also shares one budget.
+
+### Browser support
+
+Chromium browsers (Chrome and Edge, on Android and desktop) replay from background sync, so a
+submission can be sent while the tab is closed. Safari and Firefox have no background sync, so the
+page replays when it is open and the browser is online again. A closed tab there never retries.
+
+### Readiness
+
+The readiness check "Forms sync" appears while the option is on. It is advisory and never blocks
+installability. It warns when no `IPwaFormSubmissionHandler` is registered, or when `FormIds` is
+empty, and otherwise says how many forms are listed.
+
 ## An install page you can link to
 
 A page whose only job is to get a visitor to install the app, so you can put its address in an
