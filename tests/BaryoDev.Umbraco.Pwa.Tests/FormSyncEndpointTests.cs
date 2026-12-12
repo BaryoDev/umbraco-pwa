@@ -288,6 +288,51 @@ public class FormSyncEndpointTests
     }
 
     [Fact]
+    public async Task A_handler_that_blocks_before_returning_its_task_is_cut_off_at_the_timeout()
+    {
+        using var release = new ManualResetEventSlim();
+        _handler.Behavior = _ =>
+        {
+            release.Wait(TimeSpan.FromSeconds(30));
+            return PwaFormSubmissionResult.Accepted();
+        };
+        var (token, _) = await _site.TokenAsync();
+        var original = PwaFormSyncController.HandlerTimeout;
+        PwaFormSyncController.HandlerTimeout = TimeSpan.FromMilliseconds(100);
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            using var response = await _site.PostAsync(token, Plain);
+            clock.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(10));
+            response.StatusCode.ShouldBe(HttpStatusCode.BadGateway);
+        }
+        finally
+        {
+            release.Set();
+            PwaFormSyncController.HandlerTimeout = original;
+        }
+    }
+
+    [Fact]
+    public async Task A_key_that_cannot_be_released_answers_failed_instead_of_invalid()
+    {
+        _handler.Behavior = _ => PwaFormSubmissionResult.Invalid(new Dictionary<string, string[]> { ["name"] = ["required"] });
+        var (token, _) = await _site.TokenAsync();
+        _site.FailRelease = true;
+        try
+        {
+            using var response = await _site.PostAsync(token, Plain);
+
+            response.StatusCode.ShouldBe(HttpStatusCode.BadGateway);
+            (await FormSyncFixture.ReadAsync(response)).GetProperty("status").GetString().ShouldBe("failed");
+        }
+        finally
+        {
+            _site.FailRelease = false;
+        }
+    }
+
+    [Fact]
     public async Task A_handler_that_ignores_cancellation_is_cut_off_at_the_timeout_and_keeps_the_key()
     {
         var never = new TaskCompletionSource<PwaFormSubmissionResult>();

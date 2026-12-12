@@ -67,6 +67,19 @@ public sealed class CapturedLogger<T>(CapturingLoggerProvider provider) : ILogge
         _inner.Log(logLevel, eventId, state, exception, formatter);
 }
 
+internal sealed class SwitchableKeyStore(IPwaSyncKeyStore inner, FormSyncFixture site) : IPwaSyncKeyStore
+{
+    public bool TryClaim(string keyHash, DateTime expiresAt) => inner.TryClaim(keyHash, expiresAt);
+
+    public void Release(string keyHash)
+    {
+        if (site.FailRelease) throw new InvalidOperationException("release failed");
+        inner.Release(keyHash);
+    }
+
+    public int DeleteExpired(DateTime now) => inner.DeleteExpired(now);
+}
+
 /// <summary>
 /// A real Umbraco with forms sync on for the form "contact", the request limit off, a log capture,
 /// and a handler slot the tests fill or leave empty.
@@ -81,6 +94,9 @@ public class FormSyncFixture : UmbracoSiteFixture
 
     /// <summary>The registered handler. Null means the site registered none.</summary>
     public RecordingFormHandler? Handler { get; set; } = new();
+
+    /// <summary>When true, releasing a key throws, as a lost database connection would.</summary>
+    public bool FailRelease { get; set; }
 
     protected virtual bool Enabled => true;
 
@@ -101,6 +117,8 @@ public class FormSyncFixture : UmbracoSiteFixture
             services.AddSingleton<ILogger<BaryoDev.Umbraco.Pwa.Controllers.PwaFormSyncController>>(
                 new CapturedLogger<BaryoDev.Umbraco.Pwa.Controllers.PwaFormSyncController>(Logs));
             services.AddTransient<IPwaFormSubmissionHandler>(_ => Handler!);
+            services.AddSingleton<IPwaSyncKeyStore>(sp =>
+                new SwitchableKeyStore(ActivatorUtilities.CreateInstance<PwaSyncKeyStore>(sp), this));
         });
     }
 
