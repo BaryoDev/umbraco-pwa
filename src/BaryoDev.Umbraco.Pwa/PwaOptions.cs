@@ -128,8 +128,9 @@ public class PwaOptions
 /// Settings for sending form submissions made while offline once the connection returns.
 /// </summary>
 /// <remarks>
-/// With <see cref="Enabled"/> false, which is the default, nothing changes. The option has no
-/// effect in this version.
+/// With <see cref="Enabled"/> false, which is the default, nothing changes and both endpoints under
+/// <c>/umbraco/pwa/api/forms-sync</c> answer 404. Turned on, they need an
+/// <see cref="Services.IPwaFormSubmissionHandler"/> registered by the site.
 /// </remarks>
 public class PwaFormSyncOptions
 {
@@ -148,6 +149,13 @@ public class PwaFormSyncOptions
     /// How long a submission token stays valid, in hours. Read as 1 to 720.
     /// </summary>
     public int TokenLifetimeHours { get; set; } = 72;
+
+    /// <summary>
+    /// The most requests one caller can make to the forms sync endpoints per minute before they
+    /// answer 429. The caller is the address, or the /64 prefix for IPv6, and is never stored. Both
+    /// endpoints share the budget. Zero turns the limit off.
+    /// </summary>
+    public int MaxRequestsPerMinute { get; set; } = 30;
 }
 
 internal static class PwaFormSyncLimits
