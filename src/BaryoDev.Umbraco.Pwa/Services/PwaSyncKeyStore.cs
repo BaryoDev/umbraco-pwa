@@ -31,7 +31,7 @@ internal partial class PwaSyncKeyStore : IPwaSyncKeyStore
 
     public PwaSyncKeyStore(IScopeProvider scopeProvider) => _scopeProvider = scopeProvider;
 
-    [GeneratedRegex("^[0-9a-f]{64}$")]
+    [GeneratedRegex(@"\A[0-9a-f]{64}\z")]
     private static partial Regex HashPattern();
 
     public bool TryClaim(string keyHash, DateTime expiresAt)

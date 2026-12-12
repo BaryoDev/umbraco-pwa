@@ -114,6 +114,7 @@ public class PwaSyncKeyTests
     [InlineData("abc")]
     [InlineData("ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789")]
     [InlineData("zzzzzz0123456789abcdef0123456789abcdef0123456789abcdef0123456789")]
+    [InlineData("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n")]
     public void A_hash_that_is_not_64_lowercase_hex_is_refused(string hash)
     {
         Should.Throw<ArgumentException>(() => Store.TryClaim(hash, DateTime.UtcNow.AddHours(1)));
