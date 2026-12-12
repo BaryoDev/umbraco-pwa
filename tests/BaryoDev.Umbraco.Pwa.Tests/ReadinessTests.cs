@@ -2,6 +2,7 @@ using BaryoDev.Umbraco.Pwa.Models;
 using BaryoDev.Umbraco.Pwa.Services;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Options;
 using Shouldly;
@@ -676,6 +677,92 @@ public class ReadinessTests
         check.Passed.ShouldBeFalse();
         check.Advisory.ShouldBeTrue();
         check.Detail.ShouldContain("ServeAssets is off");
+    }
+
+    private sealed class CountingHandler : IPwaFormSubmissionHandler
+    {
+        public static int Built;
+        public static int Called;
+
+        public CountingHandler() => Interlocked.Increment(ref Built);
+
+        public Task<PwaFormSubmissionResult> SubmitAsync(PwaFormSubmission submission, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Called);
+            return Task.FromResult(PwaFormSubmissionResult.Accepted());
+        }
+    }
+
+    private async Task<PwaReadiness> CheckForms(bool enabled, bool withHandler, params string[] formIds)
+    {
+        var options = new PwaOptions
+        {
+            Manifest = new PwaManifestOptions { Name = "Forms check", StartUrl = "/demo.html" },
+        };
+        options.FormSync.Enabled = enabled;
+        options.FormSync.FormIds = [.. formIds];
+
+        var services = new ServiceCollection();
+        if (withHandler) services.AddScoped<IPwaFormSubmissionHandler, CountingHandler>();
+        using var provider = services.BuildServiceProvider();
+
+        var service = new PwaReadinessService(
+            new StaticOptionsMonitor(options),
+            new StubHttpClientFactory(new StubHttpMessageHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.NotFound))),
+            _site.Resolve<IWebHostEnvironment>(),
+            _site.Resolve<IDocumentUrlService>(),
+            new StubPublicAccess(),
+            provider.GetRequiredService<IServiceScopeFactory>());
+
+        var context = new DefaultHttpContext();
+        context.Request.Scheme = "https";
+        context.Request.Host = new HostString("example.test");
+        return await service.CheckAsync(context.Request);
+    }
+
+    [Fact]
+    public async Task The_forms_sync_check_is_absent_while_the_option_is_off()
+    {
+        var readiness = await CheckForms(false, withHandler: true, "contact");
+
+        readiness.Checks.ShouldNotContain(c => c.Name == "Forms sync");
+    }
+
+    [Fact]
+    public async Task The_forms_sync_check_warns_when_no_handler_is_registered()
+    {
+        var check = (await CheckForms(true, withHandler: false, "contact")).Checks.Single(c => c.Name == "Forms sync");
+
+        check.Passed.ShouldBeFalse();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("IPwaFormSubmissionHandler");
+    }
+
+    [Fact]
+    public async Task The_forms_sync_check_warns_when_no_form_ids_are_listed()
+    {
+        var check = (await CheckForms(true, withHandler: true)).Checks.Single(c => c.Name == "Forms sync");
+
+        check.Passed.ShouldBeFalse();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("FormIds");
+    }
+
+    [Fact]
+    public async Task The_forms_sync_check_passes_with_a_handler_and_names_how_many_forms_are_listed()
+    {
+        var built = CountingHandler.Built;
+        var called = CountingHandler.Called;
+
+        var readiness = await CheckForms(true, withHandler: true, "contact", "newsletter");
+        var check = readiness.Checks.Single(c => c.Name == "Forms sync");
+
+        check.Passed.ShouldBeTrue();
+        check.Advisory.ShouldBeTrue();
+        check.Detail.ShouldContain("2 forms");
+        readiness.Installable.ShouldBe(readiness.Checks.Where(c => !c.Advisory).All(c => c.Passed));
+        (CountingHandler.Built - built).ShouldBe(1);
+        CountingHandler.Called.ShouldBe(called);
     }
 
     private static PwaShareTarget ValidShare() => new()
