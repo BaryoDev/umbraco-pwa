@@ -140,7 +140,7 @@ internal sealed class PwaOptionsRebuilder
     private readonly PwaOptionsChangeTokenSource _changeToken;
     private readonly ILogger<PwaOptionsRebuilder> _logger;
     private readonly object _gate = new();
-    private Timer? _timer;
+    private IDisposable? _timer;
     private bool _stopping;
 
     public PwaOptionsRebuilder(
@@ -162,6 +162,11 @@ internal sealed class PwaOptionsRebuilder
     }
 
     private int _settled = 1;
+    private long _generation;
+
+    /// <summary>Starts the delayed rebuild. Replaceable so a test can decide when it fires.</summary>
+    internal Func<TimeSpan, Action, IDisposable> StartTimer { get; set; } = static (due, run) =>
+        new Timer(_ => run(), null, due, Timeout.InfiniteTimeSpan);
 
     /// <summary>
     /// False from an immediate rebuild until the delayed one runs. Any other rebuild, and a fresh
@@ -171,13 +176,12 @@ internal sealed class PwaOptionsRebuilder
 
     public void RebuildNowAndAgain()
     {
-        Volatile.Write(ref _settled, 0);
         Rebuild();
-        Schedule();
+        Schedule(unsettle: true);
     }
 
     /// <summary>One rebuild shortly from now, without the immediate one.</summary>
-    public void RebuildLater() => Schedule();
+    public void RebuildLater() => Schedule(unsettle: false);
 
     private void Rebuild()
     {
@@ -191,24 +195,25 @@ internal sealed class PwaOptionsRebuilder
         }
     }
 
-    private void Schedule()
+    // Each call replaces the pending timer, so a callback already on its way can tell it is not the
+    // newest and leaves both the timer and the settled flag alone.
+    private void Schedule(bool unsettle)
     {
         try
         {
             lock (_gate)
             {
+                if (unsettle) Volatile.Write(ref _settled, 0);
                 if (_stopping) return;
 
-                if (_timer is not null)
-                {
-                    _timer.Change(Later, Timeout.InfiniteTimeSpan);
-                    return;
-                }
+                _timer?.Dispose();
+                _timer = null;
+                var generation = ++_generation;
 
                 AsyncFlowControl? suppressed = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.SuppressFlow();
                 try
                 {
-                    _timer = new Timer(_ => OnTimer(), null, Later, Timeout.InfiniteTimeSpan);
+                    _timer = StartTimer(Later, () => OnTimer(generation));
                 }
                 finally
                 {
@@ -222,16 +227,17 @@ internal sealed class PwaOptionsRebuilder
         }
     }
 
-    private void OnTimer()
+    private void OnTimer(long generation)
     {
         lock (_gate)
         {
+            if (_stopping || generation != _generation) return;
+
             _timer?.Dispose();
             _timer = null;
-            if (_stopping) return;
+            Volatile.Write(ref _settled, 1);
         }
 
-        Volatile.Write(ref _settled, 1);
         Rebuild();
     }
 }

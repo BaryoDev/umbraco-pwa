@@ -273,6 +273,46 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
         Apply(options.Manifest, stored.Manifest);
         ApplyOfflinePage(options.ServiceWorker, stored.OfflinePage?.DocumentKey, stored.RevisionSecret);
+
+        if (stored.OfflinePage is not null && string.IsNullOrWhiteSpace(stored.RevisionSecret)) QueueSecret();
+    }
+
+    private int _secretPending;
+
+    // Off the thread that is building options, and without its execution context.
+    private void QueueSecret()
+    {
+        if (Interlocked.CompareExchange(ref _secretPending, 1, 0) != 0) return;
+
+        ThreadPool.UnsafeQueueUserWorkItem(_ =>
+        {
+            try
+            {
+                EnsureSecret();
+            }
+            catch (Exception)
+            {
+            }
+            finally
+            {
+                Volatile.Write(ref _secretPending, 0);
+            }
+        }, null);
+    }
+
+    /// <summary>
+    /// Gives a stored page a revision secret through the store's compare-and-set save. A server that
+    /// loses the race finds the winner's secret on the next read and stops, so all end with one value.
+    /// </summary>
+    internal void EnsureSecret()
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var stored = _store.Read(out var read);
+            if (!read || stored.OfflinePage is null || !string.IsNullOrWhiteSpace(stored.RevisionSecret)) return;
+
+            if (!_store.TrySave(stored, stored.Revision).Conflict) return;
+        }
     }
 
     // A page that no longer resolves is ignored silently and the fallback stays whatever appsettings

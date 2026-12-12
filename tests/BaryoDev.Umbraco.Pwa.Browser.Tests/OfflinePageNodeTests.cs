@@ -272,6 +272,62 @@ public class OfflinePageNodeTests
         }
     }
 
+    [Fact]
+    public async Task A_page_that_stops_being_the_fallback_has_its_copy_removed_while_another_cached_page_stays()
+    {
+        var url = await Pick();
+        try
+        {
+            var page = await Installed();
+            (await CacheKeys(page)).ShouldContain(url);
+            await PutInShell(page, "/another-cached-page", null);
+
+            await Clear();
+            await WaitForWorker(w => !w.Contains(url));
+            await UpdateWorker(page);
+
+            var cached = await CacheKeys(page);
+            cached.ShouldNotContain(url);
+            cached.ShouldContain("/another-cached-page");
+            cached.ShouldContain(LiveSiteFixture.Fallback);
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    [Fact]
+    public async Task A_variant_stored_under_Vary_Accept_is_removed_with_the_page_that_stops_being_the_fallback()
+    {
+        var url = await Pick();
+        try
+        {
+            var page = await Installed();
+            await PutInShell(page, url, "Accept");
+
+            await Clear();
+            await WaitForWorker(w => !w.Contains(url));
+            await UpdateWorker(page);
+
+            (await CacheKeys(page)).ShouldNotContain(url);
+        }
+        finally
+        {
+            await Clear();
+        }
+    }
+
+    // A varied entry is keyed by a request that carries the header the response varies on.
+    private static async Task PutInShell(IPage page, string path, string? vary) =>
+        await page.EvaluateAsync(@"async ([p, vary]) => {
+            const name = (await caches.keys()).find((k) => k.includes('-shell-'));
+            const cache = await caches.open(name);
+            const headers = vary ? { Vary: vary } : {};
+            const request = vary ? new Request(p, { headers: { Accept: 'text/html' } }) : p;
+            await cache.put(request, new Response('stored', { headers }));
+        }", new object?[] { path, vary });
+
     private async Task SetMode(string mode)
     {
         using var http = new HttpClient();

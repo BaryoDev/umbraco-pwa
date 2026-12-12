@@ -902,9 +902,21 @@ public class GeneratedAssetTests
 
         install.ShouldContain("settleFallback(true)");
         install.ShouldContain("settleFallback(false)");
-        worker.ShouldContain("shell.delete(previous)");
-        worker.ShouldContain("if (refused) await shell.delete(current)");
+        worker.ShouldContain("shell.delete(previous, { ignoreVary: true })");
+        worker.ShouldContain("if (refused) await shell.delete(current, { ignoreVary: true })");
         WorkerUpdated(null).ShouldNotContain("settleFallback");
+    }
+
+    [Fact]
+    public void Every_worker_removes_a_recorded_content_page_that_is_no_longer_the_fallback()
+    {
+        foreach (var worker in new[] { WorkerUpdated(null), WorkerUpdated(new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc)) })
+        {
+            worker.ShouldContain("event.waitUntil(dropOldFallback());");
+            worker.ShouldContain("c.delete(previous, { ignoreVary: true })");
+        }
+
+        WorkerUpdated(null).ShouldContain("meta.delete(FALLBACK_URL_KEY)");
     }
 
     [Fact]

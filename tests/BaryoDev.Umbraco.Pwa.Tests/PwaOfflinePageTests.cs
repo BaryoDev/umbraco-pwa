@@ -942,6 +942,99 @@ public class PwaOfflinePageTests : IDisposable
     }
 
     [Fact]
+    public void An_older_timer_callback_does_not_settle_a_newer_change()
+    {
+        var rebuilder = RebuilderOver(new PwaOptionsChangeTokenSource());
+        var callbacks = new List<Action>();
+        rebuilder.StartTimer = (_, run) =>
+        {
+            callbacks.Add(run);
+            return new NoopDisposable();
+        };
+
+        rebuilder.RebuildNowAndAgain();
+        rebuilder.RebuildNowAndAgain();
+        callbacks.Count.ShouldBe(2);
+
+        callbacks[0]();
+        rebuilder.Settled.ShouldBeFalse();
+
+        callbacks[1]();
+        rebuilder.Settled.ShouldBeTrue();
+    }
+
+    private sealed class NoopDisposable : IDisposable
+    {
+        public void Dispose()
+        {
+        }
+    }
+
+    private async Task<string> StoreRowWithPageAndNoSecret()
+    {
+        var page = Node();
+        await WaitForPage(page);
+        _site.Resolve<IKeyValueService>().SetValue(
+            PwaSettingsStore.Key,
+            $"{{\"revision\":7,\"manifest\":{{}},\"offlinePage\":{{\"documentKey\":\"{page.Key}\"}}}}");
+        return page.Key.ToString();
+    }
+
+    private PwaSettingsOverlay OverlayOverStore() =>
+        new(_store, new PwaOptionsChangeTokenSource(), new PwaConfiguredManifest(), new ResolvedResolver(), null);
+
+    [Fact]
+    public async Task A_stored_page_with_no_secret_is_given_one()
+    {
+        await StoreRowWithPageAndNoSecret();
+        _store.Read().RevisionSecret.ShouldBeNull();
+
+        OverlayOverStore().EnsureSecret();
+
+        var stored = _store.Read();
+        stored.RevisionSecret.ShouldNotBeNullOrWhiteSpace();
+        stored.Revision.ShouldBe(8);
+        stored.OfflinePage.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task Two_concurrent_attempts_to_give_a_secret_end_with_one_value()
+    {
+        await StoreRowWithPageAndNoSecret();
+        var first = OverlayOverStore();
+        var second = OverlayOverStore();
+
+        Parallel.Invoke(first.EnsureSecret, second.EnsureSecret);
+
+        var stored = _store.Read();
+        stored.RevisionSecret.ShouldNotBeNullOrWhiteSpace();
+        stored.Revision.ShouldBe(8);
+        first.EnsureSecret();
+        _store.Read().RevisionSecret.ShouldBe(stored.RevisionSecret);
+    }
+
+    [Fact]
+    public async Task The_worker_revision_is_not_the_constant_once_a_missing_secret_is_stored()
+    {
+        var key = await StoreRowWithPageAndNoSecret();
+        var overlay = OverlayOverStore();
+
+        var before = Configured();
+        overlay.PostConfigure(null, before);
+        before.ServiceWorker.NavigationFallbackSecret.ShouldBeNull();
+
+        overlay.EnsureSecret();
+
+        var after = Configured();
+        overlay.PostConfigure(null, after);
+        after.ServiceWorker.NavigationFallbackSecret.ShouldNotBeNullOrWhiteSpace();
+        key.ShouldNotBeNullOrWhiteSpace();
+
+        _site.Resolve<PwaOptionsChangeTokenSource>().Fire();
+        await WaitForWorker(w => RevisionLine(w).Length > 0 && !RevisionLine(w).Contains("0000000000"));
+    }
+
+    [Fact]
     public void A_failed_lookup_keeps_the_ancestor_ids_the_watch_already_had()
     {
         var ancestor = Node();
