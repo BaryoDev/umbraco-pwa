@@ -1439,7 +1439,10 @@ function fqRegisterSync() {
   navigator.serviceWorker.ready.then(function (reg) {
     if (!reg || !reg.sync) throw new Error("no sync");
     return reg.sync.register(FQ_TAG);
-  }).catch(function () { fqSync = false; });
+  }).catch(function () {
+    fqSync = false;
+    fqPageReplay();
+  });
 }
 
 // Sweeps old items, then reports what the worker or an earlier replay settled: a sent item is

@@ -19,6 +19,7 @@ namespace BaryoDev.Umbraco.Pwa.Browser.Tests;
 public class FormsQueueBehaviourTests
 {
     private const string Tag = "pwa-forms";
+    private const int EligibleForms = 3;
     private const string Saved = "Saved on this device. Not sent yet.";
     private const string Sent = "Your earlier message was sent.";
     private const string NotSent = "Your message was not sent.";
@@ -87,8 +88,8 @@ public class FormsQueueBehaviourTests
 
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
-        await WaitFor(async () => await CallCount() == 1);
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+        await WaitFor("one handler call", async () => await CallCount() == 1);
+        await WaitFor("item state sent", async () => await StateIs(s.Page, "sent"));
 
         var calls = await Calls();
         calls.GetArrayLength().ShouldBe(1);
@@ -98,7 +99,7 @@ public class FormsQueueBehaviourTests
 
         await s.Page.ReloadAsync();
         await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Sent);
-        await WaitFor(async () => (await Items(s.Page)).GetArrayLength() == 0);
+        await WaitFor("empty queue", async () => (await Items(s.Page)).GetArrayLength() == 0);
 
         await s.Page.ReloadAsync();
         await s.Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
@@ -118,12 +119,12 @@ public class FormsQueueBehaviourTests
 
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+        await WaitFor("item state sent", async () => await StateIs(s.Page, "sent"));
         (await CallCount()).ShouldBe(1);
 
         await PutItem(s.Page, original);
         await DispatchSync(s);
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+        await WaitFor("item state sent", async () => await StateIs(s.Page, "sent"));
 
         var direct = await s.Page.EvaluateAsync<JsonElement>(
             """
@@ -153,7 +154,7 @@ public class FormsQueueBehaviourTests
 
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "failed");
+        await WaitFor("item state failed", async () => await StateIs(s.Page, "failed"));
         (await CallCount()).ShouldBe(1);
 
         await s.Page.ReloadAsync();
@@ -184,7 +185,7 @@ public class FormsQueueBehaviourTests
 
         await status.GetByRole(AriaRole.Button, new() { Name = "Discard" }).ClickAsync();
 
-        await WaitFor(async () => (await Items(s.Page)).GetArrayLength() == 0);
+        await WaitFor("empty queue", async () => (await Items(s.Page)).GetArrayLength() == 0);
         await Expect(status).Not.ToContainTextAsync(Saved);
     }
 
@@ -229,11 +230,26 @@ public class FormsQueueBehaviourTests
 
         await s.Page.Context.SetOfflineAsync(false);
 
-        await WaitFor(async () => await CallCount() == 1);
-        await WaitFor(async () => (await Items(s.Page)).GetArrayLength() == 0 || (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+        await WaitFor("one handler call", async () => await CallCount() == 1);
+        await WaitFor("queue empty or item sent", async () => (await Items(s.Page)).GetArrayLength() == 0 || await StateIs(s.Page, "sent"));
         await s.Page.ReloadAsync();
         await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Sent);
         (await CallCount()).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_rejected_sync_registration_falls_back_to_the_page_replay()
+    {
+        var s = await Open(rejectingRegister: true);
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        (await CallCount()).ShouldBe(0);
+
+        await s.Page.Context.SetOfflineAsync(false);
+
+        await WaitFor("one handler call", async () => await CallCount() == 1);
+        await WaitFor("queue empty or item sent", async () => (await Items(s.Page)).GetArrayLength() == 0 || await StateIs(s.Page, "sent"));
     }
 
     [Fact]
@@ -244,7 +260,7 @@ public class FormsQueueBehaviourTests
         await Submit(s.Page);
         await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
 
-        await WaitFor(async () => (await s.Page.EvaluateAsync<string[]>(
+        await WaitFor("the pwa-forms sync tag", async () => (await s.Page.EvaluateAsync<string[]>(
             "async () => await (await navigator.serviceWorker.ready).sync.getTags()")).SequenceEqual(new[] { Tag }));
     }
 
@@ -259,7 +275,11 @@ public class FormsQueueBehaviourTests
 
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("attempted").GetBoolean());
+        await WaitFor("item attempted", async () =>
+        {
+            var i = await Items(s.Page);
+            return i.GetArrayLength() > 0 && i[0].GetProperty("attempted").GetBoolean();
+        });
         await s.Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
 
         (await Items(s.Page))[0].GetProperty("state").GetString().ShouldBe("pending");
@@ -267,7 +287,7 @@ public class FormsQueueBehaviourTests
 
         await Hook("html-replies", 0);
         await DispatchSync(s);
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+        await WaitFor("item state sent", async () => await StateIs(s.Page, "sent"));
         (await CallCount()).ShouldBe(1);
     }
 
@@ -296,7 +316,7 @@ public class FormsQueueBehaviourTests
 
         await PutItem(s.Page, original, new { attempted = true });
         await DispatchSync(s);
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "failed");
+        await WaitFor("item state failed", async () => await StateIs(s.Page, "failed"));
 
         var item = (await Items(s.Page))[0];
         item.GetProperty("reason").GetString().ShouldBe("We could not confirm your message arrived. Check before sending it again.");
@@ -318,7 +338,7 @@ public class FormsQueueBehaviourTests
         await s.Page.EvaluateAsync("() => { const f = document.getElementById('contact'); f.requestSubmit(); f.requestSubmit(); }");
 
         await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
-        await WaitFor(async () => !await s.Page.Locator("#contact button").IsDisabledAsync());
+        await WaitFor("enabled submit button", async () => !await s.Page.Locator("#contact button").IsDisabledAsync());
         (await Items(s.Page)).GetArrayLength().ShouldBe(1);
     }
 
@@ -334,7 +354,7 @@ public class FormsQueueBehaviourTests
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
 
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+        await WaitFor("item state sent", async () => await StateIs(s.Page, "sent"));
         (await CallCount()).ShouldBe(1);
     }
 
@@ -349,7 +369,7 @@ public class FormsQueueBehaviourTests
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
 
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "failed");
+        await WaitFor("item state failed", async () => await StateIs(s.Page, "failed"));
         (await Items(s.Page))[0].GetProperty("values").GetProperty("name")[0].GetString().ShouldBe("Ada");
         (await CallCount()).ShouldBe(0);
     }
@@ -418,8 +438,8 @@ public class FormsQueueBehaviourTests
         await PutItem(s.Page, original, new { leaseUntil = 0 });
         await s.Page.EvaluateAsync("() => window.dispatchEvent(new Event('online'))");
 
-        await WaitFor(async () => await CallCount() == 1);
-        await WaitFor(async () => (await Items(s.Page))[0].GetProperty("state").GetString() == "sent");
+        await WaitFor("one handler call", async () => await CallCount() == 1);
+        await WaitFor("item state sent", async () => await StateIs(s.Page, "sent"));
     }
 
     [Fact]
@@ -440,7 +460,7 @@ public class FormsQueueBehaviourTests
         await s.Page.Context.SetOfflineAsync(false);
         await s.Page.ReloadAsync();
 
-        await WaitFor(async () => (await Items(s.Page)).GetArrayLength() == 2);
+        await WaitFor("two stored items", async () => (await Items(s.Page)).GetArrayLength() == 2);
         var items = (await Items(s.Page)).EnumerateArray().ToDictionary(i => i.GetProperty("id").GetString()!);
         items.Keys.ShouldContain("recent-failed");
         var aged = items[original.GetProperty("id").GetString()!];
@@ -453,14 +473,16 @@ public class FormsQueueBehaviourTests
     private async Task Hook(string name, int count) =>
         (await Http.PostAsync($"{_site.BaseUrl}/test-hooks/forms/{name}?count={count}", null)).EnsureSuccessStatusCode();
 
-    private async Task<Session> Open(bool withoutSyncManager = false, bool withoutLocks = false, Func<Task>? prepare = null)
+    private async Task<Session> Open(bool withoutSyncManager = false, bool withoutLocks = false, Func<Task>? prepare = null, bool rejectingRegister = false)
     {
         _site.EnableNetwork();
         await Http.PostAsync(_site.BaseUrl + "/test-hooks/forms/reset", null);
         if (prepare is not null) await prepare();
 
         var context = await _site.Browser.NewContextAsync(new() { BaseURL = _site.BaseUrl });
+        await context.GrantPermissionsAsync(new[] { "background-sync" }, new() { Origin = _site.BaseUrl });
         if (withoutSyncManager) await context.AddInitScriptAsync("delete window.SyncManager;");
+        if (rejectingRegister) await context.AddInitScriptAsync("if (window.SyncManager) SyncManager.prototype.register = () => Promise.reject(new Error('Background Sync is disabled.'));");
         if (withoutLocks) await context.AddInitScriptAsync("Object.defineProperty(Navigator.prototype, 'locks', { value: undefined, configurable: true });");
         var page = await context.NewPageAsync();
         var cdp = await context.NewCDPSessionAsync(page);
@@ -478,11 +500,14 @@ public class FormsQueueBehaviourTests
         };
         await cdp.SendAsync("ServiceWorker.enable");
 
-        await page.RunAndWaitForResponseAsync(
-            () => page.GotoAsync("/forms-test"),
-            r => r.Url.Contains("/forms-sync/token"));
+        // The page prefetches one token per eligible form: contact, buttons and validated.
+        var tokens = Enumerable.Range(0, EligibleForms)
+            .Select(_ => page.WaitForResponseAsync(r => r.Url.Contains("/forms-sync/token")))
+            .ToArray();
+        await page.GotoAsync("/forms-test");
+        await Task.WhenAll(tokens);
         await page.EvaluateAsync("async () => { await navigator.serviceWorker.ready; }");
-        await WaitFor(() => Task.FromResult(id is not null));
+        await WaitFor("the service worker registration", () => Task.FromResult(id is not null));
 
         return new Session(page, cdp, () => id);
     }
@@ -524,8 +549,9 @@ public class FormsQueueBehaviourTests
                 ["lastChance"] = false,
             });
 
+    // Returned as a JSON string: Playwright's own object serialisation adds "$id" members.
     private static async Task<JsonElement> Items(IPage page) =>
-        (await page.EvaluateAsync<JsonElement>(
+        JsonDocument.Parse(await page.EvaluateAsync<string>(
             """
             () => new Promise((resolve, reject) => {
               const open = indexedDB.open('pwa-forms');
@@ -533,11 +559,17 @@ public class FormsQueueBehaviourTests
               open.onsuccess = () => {
                 const db = open.result;
                 const all = db.transaction('items').objectStore('items').getAll();
-                all.onsuccess = () => { db.close(); resolve(all.result); };
+                all.onsuccess = () => { db.close(); resolve(JSON.stringify(all.result)); };
                 all.onerror = () => { db.close(); reject(all.error); };
               };
             })
-            """)).Clone();
+            """)).RootElement.Clone();
+
+    private static async Task<bool> StateIs(IPage page, string state)
+    {
+        var items = await Items(page);
+        return items.GetArrayLength() > 0 && items[0].GetProperty("state").GetString() == state;
+    }
 
     // Writes the item with some of its fields replaced, to set up a state the page would not reach quickly.
     private static Task PutItem(IPage page, JsonElement item, object? patch = null) =>
@@ -568,7 +600,7 @@ public class FormsQueueBehaviourTests
 
     private static ILocatorAssertions Expect(ILocator locator) => Assertions.Expect(locator);
 
-    private static async Task WaitFor(Func<Task<bool>> condition)
+    private static async Task WaitFor(string what, Func<Task<bool>> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(20);
         while (DateTime.UtcNow < deadline)
@@ -585,7 +617,7 @@ public class FormsQueueBehaviourTests
             await Task.Delay(200);
         }
 
-        (await condition()).ShouldBeTrue("the condition was not met in time");
+        (await condition()).ShouldBeTrue($"timed out waiting for: {what}");
     }
 }
 
