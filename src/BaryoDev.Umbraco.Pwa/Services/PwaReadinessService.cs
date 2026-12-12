@@ -197,6 +197,18 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
                 continue;
             }
 
+            if (icon.FromMedia)
+            {
+                checks.Add(new PwaCheck
+                {
+                    Name = $"Icon {required}",
+                    Passed = true,
+                    Detail = $"{icon.Src} (made from the chosen media image)",
+                });
+
+                continue;
+            }
+
             var (reachable, detail) = await Reachable(icon.Src, ct);
 
             checks.Add(new PwaCheck
@@ -666,7 +678,13 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
 
         if (remote is null)
         {
-            var relative = src.StartsWith('/') ? src[1..] : src;
+            // The image pipeline's icon URLs carry a query string, and media file names arrive
+            // percent-encoded. Neither is part of the file's name on disk.
+            var path = src.Split('?', '#')[0];
+            // An encoded slash stays encoded, as ASP.NET Core serves it, so it names no folder.
+            var relative = string.Join("%2F",
+                System.Text.RegularExpressions.Regex.Split(path.StartsWith('/') ? path[1..] : path, "%2f", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                    .Select(Uri.UnescapeDataString));
             var file = _environment.WebRootFileProvider.GetFileInfo(relative);
 
             return file.Exists

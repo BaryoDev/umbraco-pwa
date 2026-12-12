@@ -193,6 +193,57 @@ public class PwaSettingsOverlayTests
     }
 
     [Fact]
+    public void A_changed_icon_key_gets_its_own_retry_after_a_transient_failure()
+    {
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var source = new PwaOptionsChangeTokenSource();
+        var key = (Guid?)a;
+        var overlay = new PwaSettingsOverlay(new IconStore(() => key), source, new PwaConfiguredManifest(), icons: new TransientIcons())
+        { RetryDelay = TimeSpan.FromMilliseconds(20) };
+        var fires = 0;
+        void Watch() => source.GetChangeToken().RegisterChangeCallback(_ =>
+        {
+            Interlocked.Increment(ref fires);
+            Watch();
+        }, null);
+        Watch();
+
+        overlay.PostConfigure(null, new PwaOptions());
+        SpinWait.SpinUntil(() => Volatile.Read(ref fires) == 1, TimeSpan.FromSeconds(20)).ShouldBeTrue();
+
+        overlay.PostConfigure(null, new PwaOptions());
+        Thread.Sleep(300);
+        fires.ShouldBe(1);
+
+        key = b;
+        overlay.PostConfigure(null, new PwaOptions());
+        SpinWait.SpinUntil(() => Volatile.Read(ref fires) == 2, TimeSpan.FromSeconds(20)).ShouldBeTrue();
+    }
+
+    private sealed class TransientIcons : IPwaIconResolver
+    {
+        public PwaMediaIcons Resolve(Guid mediaKey) => new(null, "later", [], true);
+        public PwaMediaIcons Check(Guid mediaKey) => Resolve(mediaKey);
+
+        public void Forget()
+        {
+        }
+    }
+
+    private sealed class IconStore(Func<Guid?> key) : IPwaSettingsStore
+    {
+        public PwaStoredSettings Read(out bool read)
+        {
+            read = true;
+            return new PwaStoredSettings { Icons = key() is { } k ? new PwaStoredIcons { MediaKey = k } : null };
+        }
+
+        public PwaSaveResult TrySave(PwaStoredSettings d, long expectedRevision) => throw new NotSupportedException();
+        public void Reset() => throw new NotSupportedException();
+    }
+
+    [Fact]
     public void A_good_read_schedules_no_retry()
     {
         var store = new ScriptedStore { Available = true };
