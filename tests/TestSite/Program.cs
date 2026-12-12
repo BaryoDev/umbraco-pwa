@@ -5,8 +5,16 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Umbraco.Extensions;
 using Umbraco.Cms.Core.DependencyInjection;
 using BaryoDev.Umbraco.Pwa.Services;
+using BaryoDev.Umbraco.Pwa.Models;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
+
+// Stands in for Umbraco Forms. Registered only with the test hooks, which a deployed demo lacks.
+if (builder.Configuration["PwaTestHooks"] == "true")
+{
+    builder.Services.AddSingleton<FakeFormHandler>();
+    builder.Services.AddSingleton<IPwaFormSubmissionHandler>(sp => sp.GetRequiredService<FakeFormHandler>());
+}
 
 // nginx terminates TLS and proxies to this container over plain HTTP, so without this the app
 // sees every request as http no matter what the browser did. OpenIddict, which backs the Umbraco
@@ -68,6 +76,32 @@ if (builder.Configuration["PwaTestHooks"] == "true")
     app.Use(async (context, next) =>
     {
         if (HttpMethods.IsGet(context.Request.Method)) SyncHooks.Count(context.Request.Path.Value ?? string.Empty);
+        await next();
+    });
+
+    // Lets a test hand out tokens the server will call expired, and answer a replay with a page
+    // that is not the site's own, the way a captive portal does.
+    app.Use(async (context, next) =>
+    {
+        var handler = context.RequestServices.GetService<FakeFormHandler>();
+        var path = context.Request.Path.Value ?? string.Empty;
+
+        if (handler is not null && HttpMethods.IsPost(context.Request.Method)
+            && path.Equals("/umbraco/pwa/api/forms-sync", StringComparison.OrdinalIgnoreCase)
+            && handler.TakeHtmlReply())
+        {
+            await Results.Text("<html><body>Sign in to the network</body></html>", "text/html").ExecuteAsync(context);
+            return;
+        }
+
+        if (handler is not null && HttpMethods.IsGet(context.Request.Method)
+            && path.Equals("/umbraco/pwa/api/forms-sync/token", StringComparison.OrdinalIgnoreCase)
+            && handler.TakeExpiredToken())
+        {
+            await Results.Json(new { token = "expired-token" }).ExecuteAsync(context);
+            return;
+        }
+
         await next();
     });
 }
@@ -375,6 +409,99 @@ if (builder.Configuration["PwaTestHooks"] == "true")
 
         return Results.Text(worker, "text/javascript");
     });
+
+    // The two scripts as they are with FormSync off, built from the same configuration, so a test
+    // can compare them with the ones served with it on.
+    app.MapGet("/forms-off-client.js", (IConfiguration configuration) =>
+        Results.Text(FormsOffGenerator(configuration).Client(), "text/javascript"));
+
+    app.MapGet("/forms-off-sw.js", (IConfiguration configuration) =>
+        Results.Text(FormsOffGenerator(configuration).ServiceWorker(), "text/javascript"));
+
+    // A page shaped like Umbraco Forms output: a hidden FormId, the antiforgery fields, and three
+    // forms that differ only in whether the client may queue them.
+    app.MapGet("/forms-test", () => Results.Text(
+        """
+        <!doctype html><html><head><meta charset="utf-8"><title>Forms</title></head><body>
+        <h1>Forms</h1>
+        <div id="contact-wrap"><form id="contact" method="post" action="/forms-test/post">
+          <input type="hidden" name="FormId" value="contact">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-secret">
+          <input type="hidden" name="ufprt" value="ufprt-secret">
+          <input type="text" name="name">
+          <input type="text" name="email">
+          <input type="password" name="password">
+          <input type="text" name="memo" autocomplete="off">
+          <input type="text" name="card" autocomplete="cc-number">
+          <input type="text" name="code" autocomplete="one-time-code">
+          <input type="text" name="fresh" autocomplete="new-password">
+          <input type="text" name="current" autocomplete="current-password">
+          <div autocomplete="off"><input type="text" name="nested"></div>
+          <button type="submit">Send</button>
+        </form></div>
+        <div><form id="buttons" method="post" action="/forms-test/post">
+          <input type="hidden" name="FormId" value="buttons">
+          <input type="text" name="name">
+          <button type="submit" name="intent" value="send">Send</button>
+          <button type="submit" name="intent" value="draft">Draft</button>
+        </form></div>
+        <div><form id="private" method="post" action="/forms-test/post" autocomplete="off">
+          <input type="hidden" name="FormId" value="private">
+          <input type="text" name="name">
+          <button type="submit">Send</button>
+        </form></div>
+        <div><form id="validated" method="post" action="/forms-test/post">
+          <input type="hidden" name="FormId" value="validated">
+          <input type="text" name="name">
+          <button type="submit">Send</button>
+        </form></div>
+        <script>
+          document.getElementById('validated').addEventListener('submit', function (e) { e.preventDefault(); });
+        </script>
+        <div><form id="upload" method="post" action="/forms-test/post" enctype="multipart/form-data">
+          <input type="hidden" name="FormId" value="upload">
+          <input type="text" name="name">
+          <input type="file" name="attachment">
+          <button type="submit">Send</button>
+        </form></div>
+        <div><form id="captcha" method="post" action="/forms-test/post">
+          <input type="hidden" name="FormId" value="captcha">
+          <input type="text" name="name">
+          <div class="g-recaptcha" data-sitekey="test-key"></div>
+          <button type="submit">Send</button>
+        </form></div>
+        <script src="/baryodev-pwa.js" defer></script>
+        </body></html>
+        """,
+        "text/html; charset=utf-8"));
+
+    app.MapPost("/forms-test/post", () => Results.Text("posted normally"));
+
+    app.MapGet("/test-hooks/forms/calls", (FakeFormHandler handler) => Results.Json(handler.Calls.ToArray()));
+
+    app.MapPost("/test-hooks/forms/reset", (FakeFormHandler handler) =>
+    {
+        handler.Reset();
+        return Results.Ok();
+    });
+
+    app.MapPost("/test-hooks/forms/html-replies", (FakeFormHandler handler, int count) =>
+    {
+        handler.SetHtmlReplies(count);
+        return Results.Ok();
+    });
+
+    app.MapPost("/test-hooks/forms/expired-tokens", (FakeFormHandler handler, int count) =>
+    {
+        handler.SetExpiredTokens(count);
+        return Results.Ok();
+    });
+
+    app.MapPost("/test-hooks/forms/mode",(FakeFormHandler handler, string value) =>
+    {
+        handler.Mode = value;
+        return Results.Ok();
+    });
 }
 if (app.Configuration.GetValue<bool>("PwaTestSite:OfflineHooks")) OfflineFixtureHooks.Map(app);
 
@@ -405,6 +532,69 @@ static string WorkerWithFallback(IPwaAssetGenerator generator, string fallback)
     }
 
     return worker.Replace(marker, $"const NAV_FALLBACK = \"{fallback}\";");
+}
+
+static IPwaAssetGenerator FormsOffGenerator(IConfiguration configuration)
+{
+    var options = configuration.GetSection(BaryoDev.Umbraco.Pwa.PwaOptions.SectionName)
+        .Get<BaryoDev.Umbraco.Pwa.PwaOptions>() ?? new BaryoDev.Umbraco.Pwa.PwaOptions();
+    options.FormSync.Enabled = false;
+
+    var type = typeof(BaryoDev.Umbraco.Pwa.PwaOptions).Assembly
+        .GetType("BaryoDev.Umbraco.Pwa.Services.PwaAssetGenerator")!;
+    return (IPwaAssetGenerator)Activator.CreateInstance(
+        type, new FixedOptionsMonitor<BaryoDev.Umbraco.Pwa.PwaOptions>(options))!;
+}
+
+// Records every submission it is given. Mode "invalid" answers with field errors and anything else
+// accepts, so a test can choose the outcome the visitor sees.
+sealed class FakeFormHandler : IPwaFormSubmissionHandler
+{
+    public System.Collections.Concurrent.ConcurrentQueue<object> Calls { get; private set; } = new();
+
+    public volatile string Mode = "accept";
+
+    private int _htmlReplies;
+    private int _expiredTokens;
+
+    public void Reset()
+    {
+        Calls = new();
+        Mode = "accept";
+        Interlocked.Exchange(ref _htmlReplies, 0);
+        Interlocked.Exchange(ref _expiredTokens, 0);
+    }
+
+    public void SetHtmlReplies(int count) => Interlocked.Exchange(ref _htmlReplies, count);
+
+    public void SetExpiredTokens(int count) => Interlocked.Exchange(ref _expiredTokens, count);
+
+    public bool TakeHtmlReply() => Take(ref _htmlReplies);
+
+    public bool TakeExpiredToken() => Take(ref _expiredTokens);
+
+    private static bool Take(ref int counter)
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref counter);
+            if (current <= 0) return false;
+            if (Interlocked.CompareExchange(ref counter, current - 1, current) == current) return true;
+        }
+    }
+
+    public Task<PwaFormSubmissionResult> SubmitAsync(PwaFormSubmission submission, CancellationToken cancellationToken)
+    {
+        Calls.Enqueue(new { formId = submission.FormId, values = submission.Values });
+
+        return Task.FromResult(Mode == "invalid"
+            ? PwaFormSubmissionResult.Invalid(new Dictionary<string, string[]>
+            {
+                ["name"] = ["Name is not allowed"],
+                ["email"] = ["Email is not valid"],
+            })
+            : PwaFormSubmissionResult.Accepted());
+    }
 }
 
 sealed class FixedOptionsMonitor<T>(T value) : Microsoft.Extensions.Options.IOptionsMonitor<T>
