@@ -16,7 +16,7 @@ each covers and which test gates it.
 
 - The manifest can be edited in the backoffice. The PWA dashboard has a settings view for name, short name, description, colours, display, orientation and start URL. Stored values are kept in the database and laid over configuration with no restart, and a second server picks a change up. A save that would break a readiness check is refused, and a stale save answers 409. The API is `GET`, `PUT` and `DELETE /umbraco/management/api/v1/baryodev/pwa/settings` ([#6](https://github.com/BaryoDev/umbraco-pwa/issues/6))
 - `Manifest:Orientation`, unset by default ([#6](https://github.com/BaryoDev/umbraco-pwa/issues/6))
-- The offline page can be an Umbraco content node, chosen in the dashboard. The worker precaches the page and its same-origin assets at install. A page that is unpublished, trashed or protected stops being used and the configured `NavigationFallback` applies again ([#7](https://github.com/BaryoDev/umbraco-pwa/issues/7))
+- The offline page can be an Umbraco content node, chosen in the dashboard. The worker precaches the page and its same-origin assets at install, bypassing the HTTP cache. A page that is unpublished, trashed, protected or served on a hostname of its own stops being used and the configured `NavigationFallback` applies again. A response that redirects away from the page is not cached, and a worker drops the entry of a page that is no longer the fallback. Publishing the page, or changing its domains or languages, gives installed apps a new worker ([#7](https://github.com/BaryoDev/umbraco-pwa/issues/7), [#244](https://github.com/BaryoDev/umbraco-pwa/issues/244))
 - `Manifest:ShareTarget` declares a share target (`Action`, `Method`, `Params`, `Files`), with an advisory readiness check. The package has no receiving endpoint: `Action` is a page of the site ([#12](https://github.com/BaryoDev/umbraco-pwa/issues/12))
 - Opt-in content sync. With `ServiceWorker:ContentSync:Enabled` on, an installed app in a browser that grants periodic background sync fetches pages published since its last visit, so they open offline. `GET /umbraco/pwa/api/changes?since=` lists them, limited by `MaxPages` and `MaxRequestsPerMinute`. Pages are fetched without credentials, at most 1 MB each and 4 MB per run. `MinIntervalHours` sets the interval asked for. It is off by default, and with it off the worker is unchanged ([#27](https://github.com/BaryoDev/umbraco-pwa/issues/27))
 - The README has a recipe for an install page ([#110](https://github.com/BaryoDev/umbraco-pwa/issues/110))
@@ -28,6 +28,10 @@ each covers and which test gates it.
 ### Fixed
 
 - An install report no longer counts as an app launch ([#231](https://github.com/BaryoDev/umbraco-pwa/issues/231))
+
+### Security
+
+- `System.Security.Cryptography.Xml` and `System.Security.Cryptography.Pkcs` are pinned to 10.0.16, and on net10.0 `Microsoft.Bcl.Cryptography` and `Microsoft.Extensions.Identity.Core` too, to clear advisories on versions Umbraco brings in ([#241](https://github.com/BaryoDev/umbraco-pwa/issues/241))
 
 ## [0.8.0] - 2026-12-08
 
