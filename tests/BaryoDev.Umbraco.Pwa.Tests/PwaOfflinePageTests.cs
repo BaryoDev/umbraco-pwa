@@ -17,6 +17,7 @@ using Umbraco.Cms.Core.Models.ContentEditing;
 using Umbraco.Cms.Core.Models.ContentPublishing;
 using Umbraco.Cms.Core.Models.Entities;
 using Umbraco.Cms.Core.Routing;
+using Umbraco.Cms.Core.Scoping;
 using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Core.Strings;
 using Umbraco.Cms.Core.Web;
@@ -981,7 +982,8 @@ public class PwaOfflinePageTests : IDisposable
     }
 
     private PwaSettingsOverlay OverlayOverStore() =>
-        new(_store, new PwaOptionsChangeTokenSource(), new PwaConfiguredManifest(), new ResolvedResolver(), null);
+        new(_store, new PwaOptionsChangeTokenSource(), new PwaConfiguredManifest(), new ResolvedResolver(), null,
+            _site.Resolve<ICoreScopeProvider>());
 
     [Fact]
     public async Task A_stored_page_with_no_secret_is_given_one()
@@ -989,7 +991,9 @@ public class PwaOfflinePageTests : IDisposable
         await StoreRowWithPageAndNoSecret();
         _store.Read().RevisionSecret.ShouldBeNull();
 
-        OverlayOverStore().EnsureSecret();
+        var overlay = OverlayOverStore();
+        overlay.PostConfigure(null, Configured());
+        await overlay.SecretWork.WaitAsync(TimeSpan.FromSeconds(30));
 
         var stored = _store.Read();
         stored.RevisionSecret.ShouldNotBeNullOrWhiteSpace();
@@ -998,19 +1002,49 @@ public class PwaOfflinePageTests : IDisposable
     }
 
     [Fact]
-    public async Task Two_concurrent_attempts_to_give_a_secret_end_with_one_value()
+    public void Two_attempts_to_give_a_secret_end_with_one_value_when_the_first_save_loses()
     {
-        await StoreRowWithPageAndNoSecret();
-        var first = OverlayOverStore();
-        var second = OverlayOverStore();
+        var store = new RacingStore();
+        PwaSettingsOverlay Over() => new(store, new PwaOptionsChangeTokenSource(), new PwaConfiguredManifest());
 
-        Parallel.Invoke(first.EnsureSecret, second.EnsureSecret);
+        Over().EnsureSecret();
+        Over().EnsureSecret();
 
-        var stored = _store.Read();
-        stored.RevisionSecret.ShouldNotBeNullOrWhiteSpace();
-        stored.Revision.ShouldBe(8);
-        first.EnsureSecret();
-        _store.Read().RevisionSecret.ShouldBe(stored.RevisionSecret);
+        store.Saves.ShouldBe(1);
+        store.Document.RevisionSecret.ShouldBe("winner");
+        store.Document.Revision.ShouldBe(8);
+    }
+
+    private sealed class RacingStore : IPwaSettingsStore
+    {
+        public int Saves;
+
+        public PwaStoredSettings Document { get; private set; } = new()
+        {
+            Revision = 7,
+            OfflinePage = new PwaStoredOfflinePage { DocumentKey = Guid.NewGuid() },
+        };
+
+        public PwaStoredSettings Read(out bool read)
+        {
+            read = true;
+            return Document;
+        }
+
+        // The other server's save lands first, so the caller's compare fails.
+        public PwaSaveResult TrySave(PwaStoredSettings d, long expectedRevision)
+        {
+            Saves++;
+            Document = new PwaStoredSettings
+            {
+                Revision = Document.Revision + 1,
+                OfflinePage = Document.OfflinePage,
+                RevisionSecret = "winner",
+            };
+            return new PwaSaveResult(true, Document.Revision);
+        }
+
+        public void Reset() => throw new NotSupportedException();
     }
 
     [Fact]
@@ -1023,7 +1057,7 @@ public class PwaOfflinePageTests : IDisposable
         overlay.PostConfigure(null, before);
         before.ServiceWorker.NavigationFallbackSecret.ShouldBeNull();
 
-        overlay.EnsureSecret();
+        await overlay.SecretWork.WaitAsync(TimeSpan.FromSeconds(30));
 
         var after = Configured();
         overlay.PostConfigure(null, after);
@@ -1039,7 +1073,9 @@ public class PwaOfflinePageTests : IDisposable
     {
         var ancestor = Node();
         var key = Guid.NewGuid();
-        var watch = WatchOver(new PwaOptionsChangeTokenSource());
+        var rebuilder = RebuilderOver(new PwaOptionsChangeTokenSource());
+        rebuilder.StartTimer = (_, _) => new NoopDisposable();
+        var watch = new PwaOfflinePageWatch(rebuilder, _site.Resolve<DistributedCache>(), NullLogger<PwaOfflinePageWatch>.Instance);
 
         watch.Watch(key, [ancestor.Id]);
         watch.Watch(key, [], failed: true);

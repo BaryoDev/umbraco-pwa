@@ -482,14 +482,13 @@ function storable(resp) {
 
 // A content page recorded in META that is no longer the fallback leaves no copy behind.
 const FALLBACK_URL_KEY = new URL("/__baryodev-pwa-fallback", self.location.origin).href;
-function dropOldFallback() {
-  return caches.has(META).then(async (has) => {
-    if (!has) return;
+async function dropOldFallback() {
+  try {
     const meta = await caches.open(META);
     const last = await meta.match(FALLBACK_URL_KEY);
     const previous = last ? await last.text() : "";
     if (previous && previous !== new URL(NAV_FALLBACK, self.location.origin).href) await caches.open(SHELL).then((c) => c.delete(previous, { ignoreVary: true }));
-{{forgetKey}}  }).catch(() => {});
+{{forgetKey}}  } catch (e) {}
 }
 
 {{settleFns}}{{assetFns}}self.addEventListener("activate", (event) => {

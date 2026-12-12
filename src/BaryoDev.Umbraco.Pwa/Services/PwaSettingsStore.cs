@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
@@ -240,16 +241,26 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
     private readonly PwaConfiguredManifest _configured;
     private readonly IPwaOfflinePageResolver? _offlinePages;
     private readonly PwaOfflinePageWatch? _watch;
+    private readonly ICoreScopeProvider? _scopeProvider;
+    private readonly IHostApplicationLifetime? _lifetime;
+    private readonly ILogger<PwaSettingsOverlay>? _logger;
     private int _retryPending;
     private Timer? _retryTimer;
+    private Task _secretWork = Task.CompletedTask;
 
     public PwaSettingsOverlay(
         IPwaSettingsStore store,
         PwaOptionsChangeTokenSource changeToken,
         PwaConfiguredManifest configured,
         IPwaOfflinePageResolver? offlinePages = null,
-        PwaOfflinePageWatch? watch = null)
+        PwaOfflinePageWatch? watch = null,
+        ICoreScopeProvider? scopeProvider = null,
+        IHostApplicationLifetime? lifetime = null,
+        ILogger<PwaSettingsOverlay>? logger = null)
     {
+        _scopeProvider = scopeProvider;
+        _lifetime = lifetime;
+        _logger = logger;
         _store = store;
         _changeToken = changeToken;
         _configured = configured;
@@ -279,25 +290,52 @@ internal sealed class PwaSettingsOverlay : IPostConfigureOptions<PwaOptions>
 
     private int _secretPending;
 
-    // Off the thread that is building options, and without its execution context.
+    /// <summary>Completes when the most recently queued secret work has finished.</summary>
+    internal Task SecretWork => Volatile.Read(ref _secretWork);
+
+    // Off the thread that is building options, and without its execution context, so Umbraco's
+    // ambient scope does not follow it. The work makes its own scope.
     private void QueueSecret()
     {
+        if (_lifetime?.ApplicationStopping.IsCancellationRequested == true) return;
         if (Interlocked.CompareExchange(ref _secretPending, 1, 0) != 0) return;
 
-        ThreadPool.UnsafeQueueUserWorkItem(_ =>
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _secretWork, done.Task);
+
+        AsyncFlowControl? suppressed = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.SuppressFlow();
+        try
         {
-            try
+            ThreadPool.QueueUserWorkItem(_ =>
             {
-                EnsureSecret();
-            }
-            catch (Exception)
-            {
-            }
-            finally
-            {
-                Volatile.Write(ref _secretPending, 0);
-            }
-        }, null);
+                try
+                {
+                    if (_lifetime?.ApplicationStopping.IsCancellationRequested == true) return;
+
+                    using var scope = _scopeProvider?.CreateCoreScope(autoComplete: true);
+                    EnsureSecret();
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "The PWA revision secret could not be stored.");
+                }
+                finally
+                {
+                    Volatile.Write(ref _secretPending, 0);
+                    done.TrySetResult();
+                }
+            }, null);
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref _secretPending, 0);
+            done.TrySetResult();
+            _logger?.LogWarning(ex, "The PWA revision secret could not be queued.");
+        }
+        finally
+        {
+            suppressed?.Undo();
+        }
     }
 
     /// <summary>
