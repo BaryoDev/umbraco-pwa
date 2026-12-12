@@ -114,8 +114,14 @@ public class PwaFormSyncController : ControllerBase
 
         if (!IsListed(sync, formId)) return NotFound();
 
-        var handler = _services.GetService<IPwaFormSubmissionHandler>();
-        if (handler is null) return Answer(StatusCodes.Status501NotImplemented, new { status = "no-handler" });
+        // The handler gets a scope of its own, so an abandoned call keeps its dependencies until it ends.
+        var scope = _services.GetRequiredService<IServiceScopeFactory>().CreateScope();
+        var handler = scope.ServiceProvider.GetService<IPwaFormSubmissionHandler>();
+        if (handler is null)
+        {
+            scope.Dispose();
+            return Answer(StatusCodes.Status501NotImplemented, new { status = "no-handler" });
+        }
 
         // The row has to outlive the token, or a token still in date could be replayed once the
         // row is swept.
@@ -125,15 +131,42 @@ public class PwaFormSyncController : ControllerBase
         // At most once per key: the claim is released only when the handler said nothing was saved.
         var hash = PwaFormSyncTokens.Hash(key);
         var keys = Keys;
-        if (!keys.TryClaim(hash, expires)) return Answer(StatusCodes.Status200OK, new { status = "duplicate" });
-
-        PwaFormSubmissionResult? result;
-        Task<PwaFormSubmissionResult>? running = null;
+        bool claimed;
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(HandlerTimeout);
-            running = handler.SubmitAsync(new PwaFormSubmission(formId, values), timeout.Token);
+            claimed = keys.TryClaim(hash, expires);
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+
+        if (!claimed)
+        {
+            scope.Dispose();
+            return Answer(StatusCodes.Status200OK, new { status = "duplicate" });
+        }
+
+        // Started on the pool, so a handler that blocks before it returns its task is bounded too.
+        // The token source and the scope are disposed when the handler ends, not when the request does.
+        var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(HandlerTimeout);
+        var submission = new PwaFormSubmission(formId, values);
+        var running = Task.Run(() => handler.SubmitAsync(submission, timeout.Token), CancellationToken.None);
+        _ = running.ContinueWith(
+            _ =>
+            {
+                timeout.Dispose();
+                scope.Dispose();
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        PwaFormSubmissionResult? result;
+        try
+        {
             result = await running.WaitAsync(HandlerTimeout, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -157,6 +190,8 @@ public class PwaFormSyncController : ControllerBase
 
         if (result.IsAccepted) return Answer(StatusCodes.Status200OK, new { status = "accepted" });
 
+        // A key that could not be released would answer the corrected resubmission as a duplicate, so
+        // the visitor is told to send again with a new token instead.
         try
         {
             keys.Release(hash);
@@ -164,6 +199,7 @@ public class PwaFormSyncController : ControllerBase
         catch (Exception ex)
         {
             Logger.LogWarning("Releasing a forms sync key failed: {ExceptionType}.", ex.GetType().Name);
+            return Answer(StatusCodes.Status502BadGateway, new { status = "failed" });
         }
 
         if (result.IsInvalid)
@@ -174,8 +210,8 @@ public class PwaFormSyncController : ControllerBase
         return Answer(StatusCodes.Status422UnprocessableEntity, new { status = "rejected", reason = Cut(result.Reason ?? string.Empty) });
     }
 
-    private static void Observe(Task? task) =>
-        task?.ContinueWith(
+    private static void Observe(Task task) =>
+        task.ContinueWith(
             static t => _ = t.Exception,
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
