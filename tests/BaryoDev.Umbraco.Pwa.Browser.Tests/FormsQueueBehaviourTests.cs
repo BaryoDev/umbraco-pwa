@@ -636,7 +636,7 @@ public class FormsQueueBehaviourTests : IAsyncLifetime
 
         await s.Page.ReloadAsync();
 
-        (await s.Page.InputValueAsync("#buttons [name=name] >> nth=0")).ShouldBe("Ada");
+        await Expect(s.Page.Locator("#buttons [name=name] >> nth=0")).ToHaveValueAsync("Ada");
         await Expect(s.Page.Locator("#buttons [name=name] >> nth=1")).ToHaveValueAsync("Grace");
     }
 
