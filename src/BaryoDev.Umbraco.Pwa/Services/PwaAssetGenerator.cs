@@ -1299,7 +1299,8 @@ function fqSettle(item, status, body, wasAttempted) {
     if (body.status === "invalid" && body.errors && typeof body.errors === "object") return fqMark(item, "failed", "", body.errors);
     return fqMark(item, "failed", typeof body.reason === "string" && body.reason ? body.reason : FQ_REASON.rejected);
   }
-  if (status === 400 && body.status === "expired") return fqMark(item, "failed", FQ_REASON.expired);
+  // An item already sent once may have been saved before its answer was lost, so it is unconfirmed.
+  if (status === 400 && body.status === "expired") return fqMark(item, "failed", wasAttempted ? FQ_REASON.unconfirmed : FQ_REASON.expired);
   if (status === 404) return fqMark(item, "failed", FQ_REASON.gone);
   if (status === 502 && body.status === "failed") return fqMark(item, "failed", FQ_REASON.failed);
   if (status === 400 || status === 403 || status === 415) return fqMark(item, "failed", FQ_REASON.other);

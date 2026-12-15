@@ -193,8 +193,9 @@ the handler succeeding and the response being sent can lose a submission but nev
 At most once per key; a failure after the claim is not retried with the same token. The key is
 released only when the handler explicitly answers invalid or rejected, which says nothing was saved.
 A handler that throws, returns null or times out (the request ends at 30 seconds even if the handler
-ignores its cancellation token), or a request the client aborts, keeps the claim. The endpoint
-answers `502` and the visitor submits again with a new token.
+ignores its cancellation token) keeps the claim. The endpoint answers `502` and the item is failed,
+so the visitor submits again with a new token. A request the client aborts gets no answer: the item
+stays pending with the claim kept, and the next replay shows it as unconfirmed.
 
 Replay bound. A token whose submission was answered invalid or rejected can be submitted again
 until it expires, bounded by the rate limit.

@@ -1,6 +1,7 @@
 using BaryoDev.Umbraco.Pwa.Models;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Umbraco.Cms.Core.Services;
 
@@ -42,14 +43,17 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
     private readonly IWebHostEnvironment _environment;
     private readonly IDocumentUrlService _documentUrls;
     private readonly IPublicAccessService _publicAccess;
+    private readonly IServiceScopeFactory? _scopes;
 
     public PwaReadinessService(
         IOptionsMonitor<PwaOptions> options,
         IHttpClientFactory httpClientFactory,
         IWebHostEnvironment environment,
         IDocumentUrlService documentUrls,
-        IPublicAccessService publicAccess)
+        IPublicAccessService publicAccess,
+        IServiceScopeFactory? scopes = null)
     {
+        _scopes = scopes;
         _options = options;
         _httpClientFactory = httpClientFactory;
         _environment = environment;
@@ -227,6 +231,8 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
         checks.Add(ShareTargetCheck(m));
         if (o.ServiceWorker.ContentSync.Enabled)
             checks.Add(ContentSyncCheck(o));
+        if (o.FormSync.Enabled)
+            checks.Add(FormsSyncCheck(o));
 
         checks.Add(new PwaCheck
         {
@@ -508,6 +514,42 @@ internal class PwaReadinessService : IPwaReadinessService, IPwaStartupReadinessS
                 : needs + ". ServeAssets is off, so this package serves neither the service worker nor the "
                     + "client script and nothing registers the sync. Serve both or turn off "
                     + "BaryoDev:Pwa:ServiceWorker:ContentSync:Enabled.",
+        };
+    }
+
+    /// <summary>Advisory, shown only with forms sync on: whether a handler is registered and any form is listed.</summary>
+    private PwaCheck FormsSyncCheck(PwaOptions o)
+    {
+        var forms = o.FormSync.FormIds
+            .Where(i => !string.IsNullOrWhiteSpace(i) && i.Length <= 200)
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+
+        // Registration is asked of the container, so the handler is never built and a constructor
+        // that throws cannot break the dashboard.
+        var hasHandler = false;
+        if (_scopes is not null)
+        {
+            using var scope = _scopes.CreateScope();
+            hasHandler = scope.ServiceProvider.GetService<IServiceProviderIsService>()
+                ?.IsService(typeof(IPwaFormSubmissionHandler)) == true;
+        }
+
+        var problems = new List<string>();
+        if (!hasHandler)
+            problems.Add("No IPwaFormSubmissionHandler is registered, so every replayed submission is answered 501 "
+                + "and nothing is saved. Register one with services.AddScoped or AddTransient");
+        if (forms == 0)
+            problems.Add("BaryoDev:Pwa:FormSync:FormIds is empty, so no form is queued");
+
+        return new PwaCheck
+        {
+            Name = "Forms sync",
+            Passed = problems.Count == 0,
+            Advisory = true,
+            Detail = problems.Count == 0
+                ? $"A handler is registered and {forms} {(forms == 1 ? "form is" : "forms are")} listed."
+                : string.Join(". ", problems) + ".",
         };
     }
 
