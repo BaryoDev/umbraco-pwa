@@ -19,6 +19,7 @@ public class FormsSiteFixture : LiveSiteFixture
         environment["BaryoDev__Pwa__FormSync__FormIds__3"] = "buttons";
         environment["BaryoDev__Pwa__FormSync__FormIds__4"] = "private";
         environment["BaryoDev__Pwa__FormSync__FormIds__5"] = "validated";
+        environment["BaryoDev__Pwa__FormSync__FormIds__6"] = "outside";
         // Every test shares one address, so the default budget would run out mid-suite.
         environment["BaryoDev__Pwa__FormSync__MaxRequestsPerMinute"] = "0";
     }
