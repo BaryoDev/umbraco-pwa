@@ -1548,7 +1548,8 @@ function fqLoad(keepEdits) {
       if (!forms.length) return;
       if (item.state === "sent") {
         forms.forEach(function (f) { fqNote(f, "Your earlier message was sent."); });
-        jobs.push(fqDelete(item.id));
+        // A live refresh only shows it. The next load shows it once more and deletes it.
+        if (!keepEdits) jobs.push(fqDelete(item.id));
       } else if (item.state === "failed" && !fqPrefilled[item.id]) {
         var open = forms.filter(function (f) { return !(keepEdits && f.bdFqDirty); });
         if (!open.length) return;

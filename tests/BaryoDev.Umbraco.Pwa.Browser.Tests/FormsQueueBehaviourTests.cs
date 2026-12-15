@@ -542,7 +542,8 @@ public class FormsQueueBehaviourTests : IAsyncLifetime
         await s.Page.Context.SetOfflineAsync(true);
         await Submit(s.Page);
         await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
-        await Hook("bad-gateways", 1);
+        // Enough for every replay going online can start: Chromium fires one itself as well.
+        await Hook("bad-gateways", 99);
 
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
@@ -558,6 +559,7 @@ public class FormsQueueBehaviourTests : IAsyncLifetime
         item.GetProperty("token").GetString().ShouldNotBeNullOrEmpty();
         (await CallCount()).ShouldBe(0);
 
+        await Hook("bad-gateways", 0);
         await DispatchSync(s);
         await WaitFor("item state sent", async () => await StateIs(s.Page, "sent"));
         (await CallCount()).ShouldBe(1);
@@ -574,7 +576,8 @@ public class FormsQueueBehaviourTests : IAsyncLifetime
         // Young enough for the sweep, old enough by the time the delayed token arrives.
         var createdAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 259200000 + 4000;
         await PutItem(s.Page, original, new { createdAt, token = (string?)null });
-        await Hook("token-delay", 1);
+        // Every token fetch is slow, since the page prefetches its own when it goes online.
+        await Hook("token-delay", 99);
 
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
@@ -595,7 +598,8 @@ public class FormsQueueBehaviourTests : IAsyncLifetime
         var status = s.Page.Locator("#contact + [role=status]");
         await Expect(status).ToContainTextAsync(Saved);
         await PutItem(s.Page, (await Items(s.Page))[0].Clone(), new { token = (string?)null });
-        await Hook("token-delay", 1);
+        // Every token fetch is slow, since the page prefetches its own when it goes online.
+        await Hook("token-delay", 99);
 
         await s.Page.Context.SetOfflineAsync(false);
         await DispatchSync(s);
