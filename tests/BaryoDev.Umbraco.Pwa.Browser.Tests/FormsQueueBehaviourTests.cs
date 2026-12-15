@@ -16,10 +16,11 @@ namespace BaryoDev.Umbraco.Pwa.Browser.Tests;
 /// nothing pending.
 /// </remarks>
 [Collection(FormsSiteCollection.Name)]
-public class FormsQueueBehaviourTests
+public class FormsQueueBehaviourTests : IAsyncLifetime
 {
     private const string Tag = "pwa-forms";
-    private const int EligibleForms = 3;
+    private static readonly string[] EligibleFormIds = { "contact", "buttons", "validated" };
+    private static readonly int EligibleForms = EligibleFormIds.Length;
     private const string Saved = "Saved on this device. Not sent yet.";
     private const string Sent = "Your earlier message was sent.";
     private const string NotSent = "Your message was not sent.";
@@ -28,7 +29,21 @@ public class FormsQueueBehaviourTests
 
     private readonly FormsSiteFixture _site;
 
+    private readonly List<IBrowserContext> _contexts = new();
+
     public FormsQueueBehaviourTests(FormsSiteFixture site) => _site = site;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    // Runs after a failing assertion too, so a failed test does not leave its context open.
+    public async Task DisposeAsync()
+    {
+        foreach (var context in _contexts)
+        {
+            try { await context.CloseAsync(); }
+            catch (PlaywrightException) { }
+        }
+    }
 
     private sealed record Session(IPage Page, ICDPSession Cdp, Func<string?> RegistrationId);
 
@@ -418,7 +433,7 @@ public class FormsQueueBehaviourTests
     {
         var s = await Open();
         await s.Page.Context.SetOfflineAsync(true);
-        await s.Page.FillAsync("#buttons [name=name]", "Ada");
+        await s.Page.FillAsync("#buttons [name=name] >> nth=0", "Ada");
 
         await s.Page.ClickAsync("#buttons button[value=draft]");
 
@@ -463,9 +478,9 @@ public class FormsQueueBehaviourTests
         long Ago(int hours) => DateTimeOffset.UtcNow.AddHours(-hours).ToUnixTimeMilliseconds();
 
         await PutItem(s.Page, original, new { createdAt = Ago(73), token = (string?)null });
-        await PutItem(s.Page, original, new { id = "old-failed", state = "failed", createdAt = Ago(100) });
-        await PutItem(s.Page, original, new { id = "old-sent", state = "sent", createdAt = Ago(100) });
-        await PutItem(s.Page, original, new { id = "recent-failed", state = "failed", createdAt = Ago(80) });
+        await PutItem(s.Page, original, new { id = "old-failed", state = "failed", createdAt = Ago(100), settledAt = Ago(25) });
+        await PutItem(s.Page, original, new { id = "old-sent", state = "sent", createdAt = Ago(100), settledAt = Ago(25) });
+        await PutItem(s.Page, original, new { id = "recent-failed", state = "failed", createdAt = Ago(100), settledAt = Ago(2) });
 
         await s.Page.Context.SetOfflineAsync(false);
         await s.Page.ReloadAsync();
@@ -486,6 +501,227 @@ public class FormsQueueBehaviourTests
             .ShouldContain(original.GetProperty("id").GetString());
     }
 
+    [Fact]
+    public async Task The_open_page_says_sent_when_the_worker_settles_the_item_without_a_reload()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        var status = s.Page.Locator("#contact + [role=status]");
+        await Expect(status).ToContainTextAsync(Saved);
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await DispatchSync(s);
+
+        await Expect(status).ToContainTextAsync(Sent);
+        await Expect(status).Not.ToContainTextAsync(Saved);
+    }
+
+    [Fact]
+    public async Task A_settlement_shown_on_the_open_page_does_not_overwrite_what_the_visitor_typed_since()
+    {
+        var s = await Open();
+        await SetMode("invalid");
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        var status = s.Page.Locator("#contact + [role=status]");
+        await Expect(status).ToContainTextAsync(Saved);
+        await s.Page.FillAsync("#contact [name=name]", "Grace");
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await DispatchSync(s);
+
+        await Expect(status).ToContainTextAsync(NotSent);
+        (await s.Page.InputValueAsync("#contact [name=name]")).ShouldBe("Grace");
+    }
+
+    [Fact]
+    public async Task A_gateway_502_without_the_endpoints_own_answer_leaves_the_item_pending_with_its_token()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        // Enough for every replay going online can start: Chromium fires one itself as well.
+        await Hook("bad-gateways", 99);
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await DispatchSync(s);
+        await WaitFor("item attempted", async () =>
+        {
+            var i = await Items(s.Page);
+            return i.GetArrayLength() > 0 && i[0].GetProperty("attempted").GetBoolean();
+        });
+        await s.Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
+
+        var item = (await Items(s.Page))[0];
+        item.GetProperty("state").GetString().ShouldBe("pending");
+        item.GetProperty("token").GetString().ShouldNotBeNullOrEmpty();
+        (await CallCount()).ShouldBe(0);
+
+        await Hook("bad-gateways", 0);
+        await DispatchSync(s);
+        await WaitFor("item state sent", async () => await StateIs(s.Page, "sent"));
+        (await CallCount()).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task An_item_that_expires_while_its_token_is_being_fetched_is_failed_with_its_values_and_not_posted()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        var original = (await Items(s.Page))[0].Clone();
+        // Young enough for the sweep, old enough by the time the delayed token arrives.
+        var createdAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 259200000 + 4000;
+        await PutItem(s.Page, original, new { createdAt, token = (string?)null });
+        // Every token fetch is slow, since the page prefetches its own when it goes online.
+        await Hook("token-delay", 99);
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await DispatchSync(s);
+
+        await WaitFor("item state failed", async () => await StateIs(s.Page, "failed"));
+        var item = (await Items(s.Page))[0];
+        item.GetProperty("reason").GetString().ShouldBe("This message expired before it could be sent.");
+        item.GetProperty("values").GetProperty("name")[0].GetString().ShouldBe("Ada");
+        (await CallCount()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_discard_during_an_in_flight_replay_is_not_undone()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        var status = s.Page.Locator("#contact + [role=status]");
+        await Expect(status).ToContainTextAsync(Saved);
+        await PutItem(s.Page, (await Items(s.Page))[0].Clone(), new { token = (string?)null });
+        // Every token fetch is slow, since the page prefetches its own when it goes online.
+        await Hook("token-delay", 99);
+
+        await s.Page.Context.SetOfflineAsync(false);
+        await DispatchSync(s);
+        await Task.Delay(1000);
+        await status.GetByRole(AriaRole.Button, new() { Name = "Discard" }).ClickAsync();
+        await WaitFor("empty queue", async () => (await Items(s.Page)).GetArrayLength() == 0);
+
+        await Task.Delay(8000);
+        (await Items(s.Page)).GetArrayLength().ShouldBe(0);
+        (await CallCount()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_form_with_a_file_input_attached_from_outside_it_is_never_queued()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+
+        (await Recorded(s.Page, "outside")).ShouldBeFalse();
+
+        (await s.Page.Locator("#outside + [role=status]").CountAsync()).ShouldBe(0);
+        (await Items(s.Page)).GetArrayLength().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Repeated_text_inputs_with_one_name_are_filled_in_by_position()
+    {
+        var s = await Open();
+        await PutFailed(s.Page, "repeat", "buttons", "The site did not accept it.", new
+        {
+            FormId = new[] { "buttons" },
+            name = new[] { "Ada", "Grace" },
+        });
+
+        await s.Page.ReloadAsync();
+
+        (await s.Page.InputValueAsync("#buttons [name=name] >> nth=0")).ShouldBe("Ada");
+        await Expect(s.Page.Locator("#buttons [name=name] >> nth=1")).ToHaveValueAsync("Grace");
+    }
+
+    [Fact]
+    public async Task An_unconfirmed_failure_says_it_could_not_be_confirmed_and_a_rejection_says_it_was_not_sent()
+    {
+        var s = await Open();
+        await PutFailed(s.Page, "unconfirmed", "contact",
+            "We could not confirm your message arrived. Check before sending it again.", new { FormId = new[] { "contact" }, name = new[] { "Ada" } });
+        await PutFailed(s.Page, "rejected", "buttons", "The site did not accept it.", new { FormId = new[] { "buttons" }, name = new[] { "Ada" } });
+
+        await s.Page.ReloadAsync();
+
+        var contact = s.Page.Locator("#contact + [role=status]");
+        await Expect(contact).ToContainTextAsync("We could not confirm your message was sent.");
+        (await contact.InnerTextAsync()).ShouldNotContain(NotSent);
+        await Expect(s.Page.Locator("#buttons + [role=status]")).ToContainTextAsync(NotSent);
+    }
+
+    [Fact]
+    public async Task An_offline_save_replaces_only_the_draft_being_corrected()
+    {
+        var s = await Open();
+        await PutFailed(s.Page, "draft-old", "contact", "The site did not accept it.", new { FormId = new[] { "contact" }, name = new[] { "Ada" } }, 2000);
+        await PutFailed(s.Page, "draft-new", "contact", "The site did not accept it.", new { FormId = new[] { "contact" }, name = new[] { "Grace" } }, 1000);
+        await s.Page.ReloadAsync();
+        await Expect(s.Page.Locator("#contact [name=name]")).ToHaveValueAsync("Grace");
+
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page, "Linus");
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+
+        var ids = (await Items(s.Page)).EnumerateArray().Select(i => i.GetProperty("id").GetString()).ToList();
+        ids.ShouldContain("draft-old");
+        ids.ShouldNotContain("draft-new");
+        ids.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task An_online_submit_deletes_no_failed_draft()
+    {
+        var s = await Open();
+        await PutFailed(s.Page, "draft", "contact", "The site did not accept it.", new { FormId = new[] { "contact" }, name = new[] { "Ada" } });
+        await s.Page.ReloadAsync();
+        await Expect(s.Page.Locator("#contact [name=name]")).ToHaveValueAsync("Ada");
+
+        (await Recorded(s.Page, "contact")).ShouldBeFalse();
+        await Task.Delay(1000);
+
+        (await Items(s.Page)).GetArrayLength().ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_control_named_reset_does_not_stop_the_save_from_registering_and_showing_its_status()
+    {
+        var s = await Open();
+        await s.Page.EvaluateAsync(
+            "() => { const i = document.createElement('input'); i.type = 'hidden'; i.name = 'reset'; i.value = 'x'; document.getElementById('contact').appendChild(i); }");
+        await s.Page.Context.SetOfflineAsync(true);
+
+        await Submit(s.Page);
+
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+        await Expect(s.Page.Locator("#contact [name=name]")).ToHaveValueAsync(string.Empty);
+        await WaitFor("the pwa-forms sync tag", async () => (await s.Page.EvaluateAsync<string[]>(
+            "async () => await (await navigator.serviceWorker.ready).sync.getTags()")).SequenceEqual(new[] { Tag }));
+    }
+
+    private static Task PutFailed(IPage page, string id, string formId, string reason, object values, int agoMs = 0)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - agoMs;
+        return PutItem(page, JsonDocument.Parse("{}").RootElement, new
+        {
+            id,
+            formId,
+            state = "failed",
+            reason,
+            values,
+            token = (string?)null,
+            attempted = false,
+            createdAt = now,
+            settledAt = now,
+        });
+    }
+
     private async Task Hook(string name, int count) =>
         (await Http.PostAsync($"{_site.BaseUrl}/test-hooks/forms/{name}?count={count}", null)).EnsureSuccessStatusCode();
 
@@ -496,6 +732,7 @@ public class FormsQueueBehaviourTests
         if (prepare is not null) await prepare();
 
         var context = await _site.Browser.NewContextAsync(new() { BaseURL = _site.BaseUrl });
+        _contexts.Add(context);
         await context.GrantPermissionsAsync(new[] { "background-sync" }, new() { Origin = _site.BaseUrl });
         if (withoutSyncManager) await context.AddInitScriptAsync("delete window.SyncManager;");
         if (rejectingRegister) await context.AddInitScriptAsync("if (window.SyncManager) SyncManager.prototype.register = () => Promise.reject(new Error('Background Sync is disabled.'));");
@@ -516,12 +753,14 @@ public class FormsQueueBehaviourTests
         };
         await cdp.SendAsync("ServiceWorker.enable");
 
-        // The page prefetches one token per eligible form: contact, buttons and validated.
-        var tokens = Enumerable.Range(0, EligibleForms)
-            .Select(_ => page.WaitForResponseAsync(r => r.Url.Contains("/forms-sync/token")))
+        // The page prefetches one token per eligible form, and each response is waited for by its own
+        // form id. The client's token cache is not reachable from outside, so the wait ends when each
+        // response body has been read.
+        var tokens = EligibleFormIds
+            .Select(form => page.WaitForResponseAsync(r => r.Url.Contains("/forms-sync/token?form=" + form)))
             .ToArray();
         await page.GotoAsync("/forms-test");
-        await Task.WhenAll(tokens);
+        foreach (var response in await Task.WhenAll(tokens)) await response.FinishedAsync();
         await page.EvaluateAsync("async () => { await navigator.serviceWorker.ready; }");
         await WaitFor("the service worker registration", () => Task.FromResult(id is not null));
 
@@ -692,7 +931,7 @@ public class FormsScriptShapeTests
     {
         var on = await Get("/baryodev-pwa.js");
 
-        on.ShouldContain("var FQ_FORMS = [\"contact\",\"upload\",\"captcha\",\"buttons\",\"private\",\"validated\"];");
+        on.ShouldContain("var FQ_FORMS = [\"contact\",\"upload\",\"captcha\",\"buttons\",\"private\",\"validated\",\"outside\"];");
         on.ShouldContain("var FQ_MAX_AGE = 259200000;");
         on.ShouldContain("var FQ_TOKEN_URL = BASE + \"/umbraco/pwa/api/forms-sync/token?form=\";");
         on.ShouldContain("var FQ_SUBMIT_URL = BASE + \"/umbraco/pwa/api/forms-sync\";");

@@ -94,6 +94,21 @@ if (builder.Configuration["PwaTestHooks"] == "true")
             return;
         }
 
+        if (handler is not null && HttpMethods.IsPost(context.Request.Method)
+            && path.Equals("/umbraco/pwa/api/forms-sync", StringComparison.OrdinalIgnoreCase)
+            && handler.TakeBadGateway())
+        {
+            await Results.Text("<html><body>Bad gateway</body></html>", "text/html", statusCode: 502).ExecuteAsync(context);
+            return;
+        }
+
+        if (handler is not null && HttpMethods.IsGet(context.Request.Method)
+            && path.Equals("/umbraco/pwa/api/forms-sync/token", StringComparison.OrdinalIgnoreCase)
+            && handler.TakeTokenDelay(out var delay))
+        {
+            await Task.Delay(delay);
+        }
+
         if (handler is not null && HttpMethods.IsGet(context.Request.Method)
             && path.Equals("/umbraco/pwa/api/forms-sync/token", StringComparison.OrdinalIgnoreCase)
             && handler.TakeExpiredToken())
@@ -442,6 +457,7 @@ if (builder.Configuration["PwaTestHooks"] == "true")
         <div><form id="buttons" method="post" action="/forms-test/post">
           <input type="hidden" name="FormId" value="buttons">
           <input type="text" name="name">
+          <input type="text" name="name">
           <button type="submit" name="intent" value="send">Send</button>
           <button type="submit" name="intent" value="draft">Draft</button>
         </form></div>
@@ -470,6 +486,12 @@ if (builder.Configuration["PwaTestHooks"] == "true")
           <div class="g-recaptcha" data-sitekey="test-key"></div>
           <button type="submit">Send</button>
         </form></div>
+        <div><form id="outside" method="post" action="/forms-test/post" enctype="multipart/form-data">
+          <input type="hidden" name="FormId" value="outside">
+          <input type="text" name="name">
+          <button type="submit">Send</button>
+        </form></div>
+        <input type="file" name="attachment" form="outside">
         <script src="/baryodev-pwa.js" defer></script>
         </body></html>
         """,
@@ -494,6 +516,18 @@ if (builder.Configuration["PwaTestHooks"] == "true")
     app.MapPost("/test-hooks/forms/expired-tokens", (FakeFormHandler handler, int count) =>
     {
         handler.SetExpiredTokens(count);
+        return Results.Ok();
+    });
+
+    app.MapPost("/test-hooks/forms/bad-gateways", (FakeFormHandler handler, int count) =>
+    {
+        handler.SetBadGateways(count);
+        return Results.Ok();
+    });
+
+    app.MapPost("/test-hooks/forms/token-delay", (FakeFormHandler handler, int count) =>
+    {
+        handler.SetTokenDelays(count);
         return Results.Ok();
     });
 
@@ -556,6 +590,8 @@ sealed class FakeFormHandler : IPwaFormSubmissionHandler
 
     private int _htmlReplies;
     private int _expiredTokens;
+    private int _badGateways;
+    private int _tokenDelays;
 
     public void Reset()
     {
@@ -563,6 +599,20 @@ sealed class FakeFormHandler : IPwaFormSubmissionHandler
         Mode = "accept";
         Interlocked.Exchange(ref _htmlReplies, 0);
         Interlocked.Exchange(ref _expiredTokens, 0);
+        Interlocked.Exchange(ref _badGateways, 0);
+        Interlocked.Exchange(ref _tokenDelays, 0);
+    }
+
+    public void SetBadGateways(int count) => Interlocked.Exchange(ref _badGateways, count);
+
+    public void SetTokenDelays(int count) => Interlocked.Exchange(ref _tokenDelays, count);
+
+    public bool TakeBadGateway() => Take(ref _badGateways);
+
+    public bool TakeTokenDelay(out TimeSpan delay)
+    {
+        delay = TimeSpan.FromSeconds(6);
+        return Take(ref _tokenDelays);
     }
 
     public void SetHtmlReplies(int count) => Interlocked.Exchange(ref _htmlReplies, count);
