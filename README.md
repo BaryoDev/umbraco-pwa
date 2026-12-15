@@ -574,8 +574,9 @@ sent to your handler.
 **What it does not do.**
 
 - Only single-step forms are queued. A form with a file input, a CAPTCHA (`data-sitekey`,
-  reCAPTCHA, hCaptcha or a field with `captcha` in its name) or more than one step is left alone, and
-  so is a form with `autocomplete="off"`.
+  reCAPTCHA, hCaptcha or a field with `captcha` in its name) or past its first step is left alone, and
+  so is a form with `autocomplete="off"`. The first step of a multi-step form looks like a whole form,
+  so do not list a multi-step form: it would be queued and sent to your handler after one step.
 - An online submit is untouched. The form posts as it always did.
 - Forms added to the page after it loads are not seen. The page looks at its forms once.
 
@@ -639,7 +640,8 @@ package does not reference Forms.
 ### What the visitor sees
 
 - Saved: "Saved on this device. Not sent yet."
-- Sent: "Your earlier message was sent." It is shown once on a later page load, and the item is removed on the next page load that has that form.
+- Sent: "Your earlier message was sent." An open page shows it when the background sync finishes,
+  and the next page load that has that form shows it once more and removes the item.
 - Not sent: "Your message was not sent." followed by a reason, and the form is filled in again with
   what they typed. The field errors from `Invalid` are listed under it, and your `Rejected` reason is
   shown as given, cut to 300 characters. Field errors are capped at 100 fields and 10 messages each, and
@@ -663,8 +665,13 @@ A failure after the claim is never retried with the same token. If the handler t
 `null` or takes longer than 30 seconds, the endpoint answers `502`, the item is marked failed and
 the visitor is asked to send it again. If the visitor's connection drops there is no answer to read:
 the item stays pending with the claim kept, and the next replay shows it as unconfirmed ("We could not
-confirm your message arrived. Check before sending it again."). A retry that might have saved
-twice is worse than a message the visitor knows to resend.
+confirm your message arrived. Check before sending it again."). The same message shows when an item
+already sent once comes back with an expired token. A retry that might have saved twice is worse than
+a message the visitor knows to resend.
+
+The guarantee is per key. A resend after `502` uses a new token, so a handler that keeps running past
+the 30 seconds and then saves can store the same message twice. Honour the cancellation token, and
+stop before you save once it is cancelled.
 
 ### Privacy and shared devices
 
@@ -678,7 +685,9 @@ connection is back, and then only to your own site.
 - **Sent items keep no values.** Once a submission is accepted its values are emptied, and the item
   is removed on the next page load.
 - **Failed items keep their values**, so the form can be filled in again. They go when the visitor
-  discards them, or a day after `MaxAgeHours`, counted from when they failed or were sent.
+  discards them, or a day after they failed. A submission still pending at `MaxAgeHours` fails then,
+  so its day starts there. Deletion runs when the site is next opened or synced on that device, so a
+  device that does neither keeps the values until it does.
 - **A submission not sent within `MaxAgeHours`** is not sent. It is marked failed with its values
   kept, so the visitor learns it was never delivered.
 - **Turning the feature off** deletes the whole queue on the next page load of each device. Until a
@@ -696,9 +705,11 @@ replay from a service worker cannot carry. Bot defence stays with your handler. 
 from the same origin, and the tokens rely on ASP.NET Core data protection, so a load-balanced site
 needs a shared key ring.
 
-A site behind a TLS-terminating proxy must enable forwarded headers (`UseForwardedHeaders`). The origin
+A site behind a TLS-terminating proxy must enable forwarded headers and trust its proxy. The origin
 check compares the `Origin` header with the request's own scheme and host, so without it every
-visitor is refused. The rate limit counts per address (per /64 for IPv6, kept in memory and never
+visitor is refused. `UseForwardedHeaders` alone trusts only a loopback proxy. For any other address,
+set `ForwardedHeaders` to `XForwardedFor | XForwardedProto` and add the proxy's address to
+`KnownProxies` (or its range to `KnownIPNetworks`, which is `KnownNetworks` before .NET 10) in `ForwardedHeadersOptions`. The rate limit counts per address (per /64 for IPv6, kept in memory and never
 stored), so without it every visitor also shares one budget.
 
 ### Browser support

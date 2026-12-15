@@ -311,6 +311,26 @@ public class FormsQueueBehaviourTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_expired_token_for_an_item_already_attempted_is_failed_as_unconfirmed()
+    {
+        var s = await Open();
+        await s.Page.Context.SetOfflineAsync(true);
+        await Submit(s.Page);
+        await Expect(s.Page.Locator("#contact + [role=status]")).ToContainTextAsync(Saved);
+
+        // A token the server cannot read answers 400 expired, as one past its lifetime does.
+        await PutItem(s.Page, (await Items(s.Page))[0].Clone(), new { attempted = true, token = "no-longer-valid" });
+        await s.Page.Context.SetOfflineAsync(false);
+        await DispatchSync(s);
+        await WaitFor("item state failed", async () => await StateIs(s.Page, "failed"));
+
+        var item = (await Items(s.Page))[0];
+        item.GetProperty("reason").GetString().ShouldBe("We could not confirm your message arrived. Check before sending it again.");
+        item.GetProperty("values").GetProperty("name")[0].GetString().ShouldBe("Ada");
+        (await CallCount()).ShouldBe(0);
+    }
+
+    [Fact]
     public async Task A_duplicate_for_an_item_already_attempted_is_failed_as_unconfirmed_with_its_values_kept()
     {
         var s = await Open();
