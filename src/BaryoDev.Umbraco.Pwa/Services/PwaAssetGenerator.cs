@@ -1385,7 +1385,6 @@ function fqReplay() {
 var fqSync = typeof SyncManager !== "undefined" && "serviceWorker" in navigator;
 var fqTokens = {};
 var fqPrefilled = {};
-var fqDraft = {};
 var fqForms = [];
 
 function fqNothing() {}
@@ -1540,7 +1539,7 @@ function fqRegisterSync() {
 // announced once and deleted, a failed one is shown and its form filled in again.
 // Called again when the worker reports a settlement. A form the visitor has edited since is not
 // filled in over their typing, and its failed item is picked up on a later load instead.
-function fqLoad(keepEdits) {
+function fqLoad(keepEdits, keepSent) {
   return fqSweep().then(fqAll).then(function (items) {
     var jobs = [];
     items.sort(function (a, b) { return a.createdAt - b.createdAt; }).forEach(function (item) {
@@ -1548,15 +1547,17 @@ function fqLoad(keepEdits) {
       if (!forms.length) return;
       if (item.state === "sent") {
         forms.forEach(function (f) { fqNote(f, "Your earlier message was sent."); });
-        // A live refresh only shows it. The next load shows it once more and deletes it.
-        if (!keepEdits) jobs.push(fqDelete(item.id));
+        // A refresh after the worker settled it only shows it. The next load shows it once more and deletes it.
+        if (!keepSent) jobs.push(fqDelete(item.id));
       } else if (item.state === "failed" && !fqPrefilled[item.id]) {
         var open = forms.filter(function (f) { return !(keepEdits && f.bdFqDirty); });
         if (!open.length) return;
         fqPrefilled[item.id] = true;
         // The newest failed item is the last one filled in, so it is the draft being corrected.
-        fqDraft[item.formId] = item.id;
-        open.forEach(function (f) { fqPrefill(f, item.values || {}); });
+        open.forEach(function (f) {
+          f.bdFqDraft = item.id;
+          fqPrefill(f, item.values || {});
+        });
       }
     });
     if (fqSync && items.some(function (i) { return i.state === "pending"; })) fqRegisterSync();
@@ -1567,7 +1568,7 @@ function fqLoad(keepEdits) {
 // Without SyncManager (Safari, Firefox) the page does what the worker would have done.
 function fqPageReplay() {
   if (fqSync || navigator.onLine === false) return Promise.resolve();
-  return fqReplay().catch(fqNothing).then(function () { return fqLoad(); });
+  return fqReplay().catch(fqNothing).then(function () { return fqLoad(true); });
 }
 
 // One token per form while the page is online. It is used for at most one queued item, then dropped.
@@ -1583,10 +1584,8 @@ function fqPrefetch() {
 }
 
 // Replaces only the draft the visitor was correcting. Other failed items stay until discarded.
-function fqDropDraft(formId) {
-  var id = fqDraft[formId];
+function fqDropDraft(id) {
   if (!id) return Promise.resolve();
-  fqDraft[formId] = null;
   return fqDelete(id);
 }
 
@@ -1595,6 +1594,8 @@ function fqDropDraft(formId) {
 function fqQueue(form, submitter) {
   if (form.bdFqBusy) return Promise.resolve();
   var formId = fqIdOf(form);
+  // The failed item this form was filled in from, taken now so another form with the same id cannot change it.
+  var draft = form.bdFqDraft;
   var item = { id: fqId(), formId: formId, values: fqValues(form, submitter), token: fqTokens[formId] || null, createdAt: Date.now(), state: "pending", attempted: false };
   fqTokens[formId] = null;
   form.bdFqBusy = true;
@@ -1610,7 +1611,8 @@ function fqQueue(form, submitter) {
     try { HTMLFormElement.prototype.reset.call(form); } catch (err) {}
     form.bdFqDirty = false;
     fqRegisterSync();
-    return fqDropDraft(formId).catch(fqNothing);
+    if (form.bdFqDraft === draft) form.bdFqDraft = null;
+    return fqDropDraft(draft).catch(fqNothing);
   }, function () {
     fqNote(form, "Could not save this on your device.");
   }).then(fqRefresh).then(done, done);
@@ -1654,7 +1656,7 @@ function fqInit() {
   window.addEventListener("bd-pwa-worker-failed", fqWorkerFailed);
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", function (e) {
-      if (e.data && e.data.type === "pwa-forms-settled") fqLoad(true);
+      if (e.data && e.data.type === "pwa-forms-settled") fqLoad(true, true);
     });
   }
   fqLoad().then(function () {
