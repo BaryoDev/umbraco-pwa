@@ -13,12 +13,12 @@
       },
       "MessagePack": {
         "type": "Direct",
-        "requested": "[3.1.12, )",
-        "resolved": "3.1.12",
-        "contentHash": "m1QEsd59gUj82ji5tEQbZiyjV6y0F7cYfGVhil6pAlNZpyzR7ze9TucMu4lPpi8cZAV8aNl3D9/T9J1HbFz15Q==",
+        "requested": "[3.2.0, )",
+        "resolved": "3.2.0",
+        "contentHash": "yPn/VXUTxXPyno4GrCsTtucZW9eQoVGEBsIOpYxGiabwhOxKcNtYX45l2DNTzAWILAFgQprwMatRO4Mk+hFXqQ==",
         "dependencies": {
-          "MessagePack.Annotations": "3.1.12",
-          "MessagePackAnalyzer": "3.1.12",
+          "MessagePack.Annotations": "3.2.0",
+          "MessagePackAnalyzer": "3.2.0",
           "Microsoft.NET.StringTools": "17.11.4"
         }
       },
@@ -298,13 +298,13 @@
       },
       "MessagePack.Annotations": {
         "type": "Transitive",
-        "resolved": "3.1.12",
-        "contentHash": "LdI67sY7F3KK+JsrG02+DP1XFkowaZSoyfL2M88hjm1MOOsjf8amBLAJolV+zxoPUZf3uGbKzq1cMQD8PlpSpA=="
+        "resolved": "3.2.0",
+        "contentHash": "oF0MDwW8w0a9hjgzgyjWksK+Wwq61Ibwodd9iom8FDbQarZwy9TdMH9AQTZCEKuhuYeqCSg1KnaEofjsJr4BlQ=="
       },
       "MessagePackAnalyzer": {
         "type": "Transitive",
-        "resolved": "3.1.12",
-        "contentHash": "iNSNatPh6bafRUbkQKlClExjpPpd8hiZgfZsodGf7bheIlkizGbMzsJ2mPui8jOHRe4Ky9eg5ou/fFzI7CT3fg=="
+        "resolved": "3.2.0",
+        "contentHash": "fyIqLUKuhYYk28wLdwlSMZh97e8FP96ePKXZbkwzWDcXlDPY5Te4Fk5AWmm49gwVPEi2pmUoLIpsPdgA2d4yjA=="
       },
       "Microsoft.AspNetCore.Cryptography.Internal": {
         "type": "Transitive",
@@ -1361,12 +1361,12 @@
       },
       "MessagePack": {
         "type": "Direct",
-        "requested": "[3.1.12, )",
-        "resolved": "3.1.12",
-        "contentHash": "m1QEsd59gUj82ji5tEQbZiyjV6y0F7cYfGVhil6pAlNZpyzR7ze9TucMu4lPpi8cZAV8aNl3D9/T9J1HbFz15Q==",
+        "requested": "[3.2.0, )",
+        "resolved": "3.2.0",
+        "contentHash": "yPn/VXUTxXPyno4GrCsTtucZW9eQoVGEBsIOpYxGiabwhOxKcNtYX45l2DNTzAWILAFgQprwMatRO4Mk+hFXqQ==",
         "dependencies": {
-          "MessagePack.Annotations": "3.1.12",
-          "MessagePackAnalyzer": "3.1.12",
+          "MessagePack.Annotations": "3.2.0",
+          "MessagePackAnalyzer": "3.2.0",
           "Microsoft.NET.StringTools": "17.11.4"
         }
       },
@@ -1626,13 +1626,13 @@
       },
       "MessagePack.Annotations": {
         "type": "Transitive",
-        "resolved": "3.1.12",
-        "contentHash": "LdI67sY7F3KK+JsrG02+DP1XFkowaZSoyfL2M88hjm1MOOsjf8amBLAJolV+zxoPUZf3uGbKzq1cMQD8PlpSpA=="
+        "resolved": "3.2.0",
+        "contentHash": "oF0MDwW8w0a9hjgzgyjWksK+Wwq61Ibwodd9iom8FDbQarZwy9TdMH9AQTZCEKuhuYeqCSg1KnaEofjsJr4BlQ=="
       },
       "MessagePackAnalyzer": {
         "type": "Transitive",
-        "resolved": "3.1.12",
-        "contentHash": "iNSNatPh6bafRUbkQKlClExjpPpd8hiZgfZsodGf7bheIlkizGbMzsJ2mPui8jOHRe4Ky9eg5ou/fFzI7CT3fg=="
+        "resolved": "3.2.0",
+        "contentHash": "fyIqLUKuhYYk28wLdwlSMZh97e8FP96ePKXZbkwzWDcXlDPY5Te4Fk5AWmm49gwVPEi2pmUoLIpsPdgA2d4yjA=="
       },
       "Microsoft.AspNetCore.Cryptography.Internal": {
         "type": "Transitive",
